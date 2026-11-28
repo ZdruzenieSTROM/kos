@@ -111,11 +111,8 @@ class SignUpView(FormView):
             is_online=form.cleaned_data['is_online'],
             email=email
         )
-        if (team.is_online and team.game.price_online == 0) or (
-            not team.is_online and team.game.price_offline == 0
-        ):
-            team.paid = True
-            team.save()
+        # paid sa nenastavuje automaticky - označujú ho organizátori pri
+        # prijatí platby. Či je platba potrebná, určuje Team.payment_required.
         for i in range(5):
             member_name = form.cleaned_data[f'team_member_{i+1}']
             if member_name is None or member_name == '':
@@ -425,9 +422,10 @@ class TeamInfoView(LoginRequiredMixin, GetTeamMixin, FormView):
         team = self.get_team()  # Should never be None
         if team is None:
             return context
-        context['paid'] = (
-            team.paid if hasattr(team, 'paid') else False
-        )
+        context['payment_required'] = team.payment_required
+        context['paid'] = team.paid
+        context['amount_paid'] = team.amount_paid
+        context['amount_due'] = team.amount_due
         context['disabled'] = not team.editable
         return context
 

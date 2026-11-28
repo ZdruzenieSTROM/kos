@@ -320,7 +320,8 @@ class Team(models.Model):
         verbose_name='Je tím online', default=False)
     hints_taken = models.ManyToManyField(
         Hint, verbose_name='Zobraté hinty', blank=True, through='HintTaken')
-    paid = models.BooleanField(verbose_name='Poplatok uhradený', default=False)
+    amount_paid = models.DecimalField(
+        verbose_name='Uhradená suma', max_digits=5, decimal_places=2, default=0)
     is_public = models.BooleanField(
         verbose_name='Tím je verejný', default=True)
 
@@ -335,6 +336,44 @@ class Team(models.Model):
 
     def __str__(self):
         return f'{self.name}'
+
+    @property
+    def price(self):
+        """Poplatok za verziu hry, ktorú tím aktuálne hrá"""
+        return self.game.price_online if self.is_online else self.game.price_offline
+
+    @property
+    def payment_required(self) -> bool:
+        """Tím musí platiť, iba ak je poplatok za jeho aktuálnu verziu nenulový"""
+        return self.price > 0
+
+    @property
+    def amount_due(self):
+        """Suma, ktorú tím ešte musí doplatiť za aktuálnu verziu hry"""
+        return max(self.price - self.amount_paid, 0)
+
+    @property
+    def paid(self) -> bool:
+        """Tím má uhradený celý poplatok za aktuálnu verziu hry"""
+        return self.amount_paid >= self.price
+
+    @property
+    def payment_outstanding(self) -> bool:
+        """Tím má zaplatiť, ale celú platbu zatiaľ neevidujeme"""
+        return self.amount_due > 0
+
+    def mark_paid(self):
+        """Označí poplatok za aktuálnu verziu ako uhradený v plnej výške"""
+        self.amount_paid = max(self.amount_paid, self.price)
+        self.save(update_fields=['amount_paid'])
+
+    @staticmethod
+    def price_expression():
+        """Databázový výraz pre poplatok za aktuálnu verziu hry tímu"""
+        return models.Case(
+            models.When(is_online=True, then=models.F('game__price_online')),
+            default=models.F('game__price_offline'),
+        )
 
     @property
     def contact_email(self):
