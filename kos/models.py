@@ -296,7 +296,7 @@ class Team(models.Model):
     is_online = models.BooleanField(
         verbose_name='Je tím online', default=False)
     hints_taken = models.ManyToManyField(
-        Hint, verbose_name='Zobraté hinty', blank=True)
+        Hint, verbose_name='Zobraté hinty', blank=True, through='HintTaken')
     paid = models.BooleanField(verbose_name='Poplatok uhradený', default=False)
     is_public = models.BooleanField(
         verbose_name='Tím je verejný', default=True)
@@ -360,6 +360,29 @@ class Team(models.Model):
         self.save()
         user.delete()
         return True
+
+
+class HintTaken(models.Model):
+    """Hint, ktorý si tím zobral, spolu s časom zobratia"""
+    class Meta:
+        verbose_name = 'zobratý hint'
+        verbose_name_plural = 'zobraté hinty'
+        # Tabuľka pôvodne vznikla ako automatická M2M tabuľka Team.hints_taken
+        db_table = 'kos_team_hints_taken'
+        unique_together = [('team', 'hint')]
+
+    # Automatická M2M tabuľka mala id typu integer, nie bigint
+    id = models.AutoField(primary_key=True)
+    team = models.ForeignKey(
+        Team, on_delete=models.CASCADE, related_name='hints_taken_set', verbose_name='Tím')
+    hint = models.ForeignKey(
+        Hint, on_delete=models.CASCADE, related_name='taken_by', verbose_name='Hint')
+    # Hinty zobraté pred pridaním tohto poľa nemajú čas zobratia
+    taken_at = models.DateTimeField(
+        verbose_name='Čas zobratia', null=True, blank=True, default=now)
+
+    def __str__(self):
+        return f'{self.team} - {self.hint}'
 
 
 class TeamMember(models.Model):
@@ -473,7 +496,17 @@ class Submission(models.Model):
     puzzle_team_state = models.ForeignKey(
         PuzzleTeamState, on_delete=models.SET_NULL, null=True, related_name='submissions')
     competitor_answer = models.CharField(max_length=100)
-    submitted_at = models.DateTimeField(auto_now=True, auto_created=True)
+    submitted_at = models.DateTimeField(auto_now_add=True)
     correct = models.BooleanField()  # Neviem ci bude nutné nechám na zváženie
     is_submitted_as_unlock_code = models.BooleanField(
         verbose_name='Pokus odovzdaný ako vstupný kód', default=False)
+
+
+class GameEvent(PuzzleTeamState):
+    """
+    Iba pre položku „Udalosti“ v menu adminu (časová os udalostí tímov).
+    Nemá vlastnú tabuľku ani dáta."""
+    class Meta:
+        proxy = True
+        verbose_name = 'udalosť'
+        verbose_name_plural = 'udalosti'
