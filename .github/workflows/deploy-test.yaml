@@ -29,8 +29,16 @@ jobs:
           DOCKER_HOST: ssh://webstrom@server.strom.sk
         run: |
           docker compose version
-          docker compose --project-name kostest --file kos-test/compose-test.yaml config --quiet
-          docker compose --project-name kostest --file kos-test/compose-test.yaml up --build --force-recreate --detach
+          EXISTING_CONTAINER=$(docker ps --filter publish=8430 --format '{{.ID}}')
+          test -n "$EXISTING_CONTAINER"
+          DB_PATH=$(docker inspect --format '{{ range .Mounts }}{{ if eq .Destination "/app/db.sqlite3" }}{{ .Source }}{{ end }}{{ end }}' "$EXISTING_CONTAINER")
+          test "$DB_PATH" = /data/www/kos-test/db.sqlite3
+          PROJECT_NAME=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' "$EXISTING_CONTAINER")
+          test -n "$PROJECT_NAME"
+          test "$PROJECT_NAME" != '<no value>'
+          echo "Updating existing test deployment: $PROJECT_NAME"
+          docker compose --project-name "$PROJECT_NAME" --file kos-test/compose-test.yaml config --quiet
+          docker compose --project-name "$PROJECT_NAME" --file kos-test/compose-test.yaml up --build --force-recreate --detach
 
       - name: Remove deployment SSH key
         if: always()
