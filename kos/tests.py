@@ -1,5 +1,6 @@
 from datetime import timedelta
-from io import StringIO
+from decimal import Decimal
+from io import BytesIO, StringIO
 from unittest import mock
 
 from allauth.account.models import EmailAddress
@@ -12,6 +13,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
 
+from kos import puzzle_import
 from kos.emails import html_to_text
 from kos.events import collect_events, group_events
 from kos.forms import RegisterForm
@@ -772,3 +774,211 @@ class ResultsSkippedPuzzlesTest(TestCase):
         response = self.client.get(
             reverse('kos:results', kwargs={'pk': self.year.pk}))
         self.assertContains(response, '<td>-</td>', html=True)
+
+
+class PuzzleImportTest(TestCase):
+    """Import šifier z xlsx tabuľky (kos.puzzle_import a sprievodca v admine)"""
+
+    HEADER = ['č. šifry', 'Sifra', 'Miesto', 'Hint P', 'Hint P time',
+              'Hint Z1', 'Hint Z1 time', 'Hint Z2', 'Hint Z2 time', 'Dead',
+              'Dead P time', 'Dead Z time', 'Skip P time', 'Skip Z time',
+              'Riesenie']
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='2027', start=now(), end=now() + timedelta(hours=5),
+            registration_deadline=now())
+        self.advanced = Game.objects.create(name='Pokročilí', year=self.year)
+        self.beginner = Game.objects.create(name='Začiatočníci', year=self.year)
+
+    def row(self, level=1, **overrides):
+        values = dict(zip(self.HEADER, [
+            level, f'Šifra {level}', 'Park', 'Hint P\ndruhý riadok', 45,
+            'https://example.com/a', 30, 'Hint Z2', 50, 'Dead text', 85, 75,
+            115, 105, 'riesenie']))
+        values.update(overrides)
+        return [values[column] for column in self.HEADER]
+
+    def workbook(self, rows, header=None):
+        from openpyxl import Workbook  # pylint: disable=import-outside-toplevel
+        workbook = Workbook()
+        workbook.active.append(header or self.HEADER)
+        for row in rows:
+            workbook.active.append(row)
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        output.name = 'sifry.xlsx'
+        return output
+
+    def test_parse_rules(self):
+        parsed = puzzle_import.parse_rows([self.HEADER, self.row()])
+        self.assertEqual(parsed.errors, [])
+        advanced, beginner = parsed.advanced[0], parsed.beginner[0]
+        self.assertEqual(advanced.skip_allowed_after, timedelta(minutes=115))
+        self.assertEqual(beginner.skip_allowed_after, timedelta(minutes=105))
+        self.assertEqual(
+            [(h.show_after, h.hint_penalty, h.count_as_penalty, h.is_dead)
+             for h in advanced.hints],
+            [(timedelta(minutes=45), timedelta(minutes=15), True, False),
+             (timedelta(minutes=85), timedelta(minutes=15), False, True)])
+        self.assertEqual(
+            [(h.show_after, h.hint_penalty, h.count_as_penalty, h.is_dead)
+             for h in beginner.hints],
+            [(timedelta(minutes=30), timedelta(0), False, False),
+             (timedelta(minutes=50), timedelta(0), False, False),
+             (timedelta(minutes=75), timedelta(0), False, True)])
+        self.assertEqual(advanced.hints[0].text, 'Hint P<br>druhý riadok')
+        self.assertEqual(
+            beginner.hints[0].text,
+            '<a href="https://example.com/a" target="_blank">https://example.com/a</a>')
+
+    def test_parse_columns_by_header(self):
+        header = list(reversed(self.HEADER))
+        header[-1] = 'č. čifry'  # preklep v pôvodnej tabuľke
+        parsed = puzzle_import.parse_rows(
+            [header, list(reversed(self.row(level=3)))])
+        self.assertEqual(parsed.errors, [])
+        self.assertEqual(parsed.advanced[0].level, 3)
+
+    def test_parse_errors(self):
+        parsed = puzzle_import.parse_rows([self.HEADER[:-1]])
+        self.assertIn('Chýba povinný stĺpec „Riesenie“.', parsed.errors)
+
+        parsed = puzzle_import.parse_rows([
+            self.HEADER,
+            self.row(**{'Riesenie': None, 'Hint P time': 12.5}),
+            self.row(level=2, **{'Hint Z2 time': 20}),
+            self.row(level=2),
+        ])
+        self.assertEqual(len(parsed.errors), 4, parsed.errors)
+
+    def test_import_creates_puzzles_and_hints(self):
+        puzzle_import.import_puzzles(
+            self.workbook([self.row(1), self.row(2)]),
+            self.year, self.advanced, self.beginner)
+        self.assertEqual(self.advanced.puzzle_set.count(), 2)
+        puzzle = self.beginner.puzzle_set.get(level=2)
+        self.assertEqual(puzzle.unlock_code, 'Šifra 2')
+        hints = list(puzzle.hint_set.order_by('show_after'))
+        self.assertEqual(len(hints), 3)
+        self.assertEqual(list(hints[1].prerequisites.all()), [hints[0]])
+        self.assertEqual(list(hints[2].prerequisites.all()), [hints[1]])
+        self.assertFalse(hints[0].prerequisites.exists())
+
+    def test_import_refuses_game_with_puzzles(self):
+        puzzle_import.import_puzzles(
+            self.workbook([self.row()]), self.year, self.advanced, self.beginner)
+        with self.assertRaises(puzzle_import.PuzzleImportError):
+            puzzle_import.import_puzzles(
+                self.workbook([self.row()]), self.year, self.advanced, self.beginner)
+        self.assertEqual(Puzzle.objects.count(), 2)
+
+    def test_import_nothing_saved_on_error(self):
+        with self.assertRaises(puzzle_import.PuzzleImportError):
+            puzzle_import.import_puzzles(
+                self.workbook([self.row(1), self.row(2, Sifra=None)]),
+                self.year, self.advanced, self.beginner)
+        self.assertFalse(Puzzle.objects.exists())
+
+    def test_import_creates_games(self):
+        result = puzzle_import.import_puzzles(
+            self.workbook([self.row()]), self.year,
+            puzzle_import.NewGame('Nová P', Decimal('5'), Decimal('3')),
+            self.beginner)
+        game = Game.objects.get(name='Nová P')
+        self.assertEqual(result.advanced_game, game)
+        self.assertEqual(game.year, self.year)
+        self.assertEqual(game.price_offline, Decimal('5'))
+        self.assertEqual(game.puzzle_set.count(), 1)
+        self.assertEqual(self.beginner.puzzle_set.count(), 1)
+
+    def test_import_no_game_created_on_error(self):
+        with self.assertRaises(puzzle_import.PuzzleImportError):
+            puzzle_import.import_puzzles(
+                self.workbook([self.row(Sifra=None)]), self.year,
+                puzzle_import.NewGame('P'), puzzle_import.NewGame('Z'))
+        self.assertEqual(Game.objects.count(), 2)
+
+    def test_import_refuses_game_from_other_year(self):
+        other_year = Year.objects.create(
+            name='2028', start=now(), end=now(), registration_deadline=now())
+        errors = puzzle_import.check_games(
+            other_year, self.advanced, puzzle_import.NewGame('Z'))
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_admin_creates_games(self):
+        admin = User.objects.create_superuser(
+            'admin', email='admin@example.com', password='x')
+        self.client.force_login(admin)
+        url = reverse('admin:kos_year_import_puzzles', args=[self.year.pk])
+        games = {'advanced_game': '', 'advanced_name': 'P 2027',
+                 'advanced_price_offline': '4', 'advanced_price_online': '2',
+                 'beginner_game': '', 'beginner_name': 'Z 2027'}
+        response = self.client.post(
+            url, {**games, 'file': self.workbook([self.row()])})
+        self.assertContains(response, 'Potvrdiť import')
+        self.assertEqual(Game.objects.count(), 2)
+
+        response = self.client.post(url, {
+            **games, 'content': response.context['content'], 'confirm': '1'})
+        self.assertEqual(response.status_code, 302)
+        advanced = Game.objects.get(name='P 2027', year=self.year)
+        self.assertEqual(advanced.price_online, Decimal('2'))
+        self.assertEqual(advanced.puzzle_set.count(), 1)
+        self.assertEqual(
+            Game.objects.get(name='Z 2027', year=self.year).puzzle_set.count(), 1)
+
+    def test_admin_new_game_needs_name(self):
+        admin = User.objects.create_superuser(
+            'admin', email='admin@example.com', password='x')
+        self.client.force_login(admin)
+        url = reverse('admin:kos_year_import_puzzles', args=[self.year.pk])
+        response = self.client.post(url, {
+            'advanced_game': self.advanced.pk, 'beginner_name': ' ',
+            'file': self.workbook([self.row()])})
+        self.assertNotContains(response, 'Potvrdiť import')
+        self.assertContains(response, 'Zadaj názov novej šifrovačky')
+
+    def test_admin_preview_and_confirm(self):
+        admin = User.objects.create_superuser(
+            'admin', email='admin@example.com', password='x')
+        self.client.force_login(admin)
+        url = reverse('admin:kos_year_import_puzzles', args=[self.year.pk])
+        self.assertEqual(self.client.get(url).status_code, 200)
+        games = {'advanced_game': self.advanced.pk,
+                 'beginner_game': self.beginner.pk}
+
+        response = self.client.post(
+            url, {**games, 'file': self.workbook([self.row()])})
+        self.assertContains(response, 'Potvrdiť import')
+        self.assertFalse(Puzzle.objects.exists())
+
+        content = response.context['content']
+        response = self.client.post(
+            url, {**games, 'content': content, 'confirm': '1'})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Puzzle.objects.count(), 2)
+        self.assertEqual(Hint.objects.count(), 5)
+
+    def test_admin_template_download(self):
+        admin = User.objects.create_superuser(
+            'admin', email='admin@example.com', password='x')
+        self.client.force_login(admin)
+        response = self.client.get(reverse('admin:kos_year_import_template'))
+        self.assertEqual(response.status_code, 200)
+        parsed = puzzle_import.parse_workbook(BytesIO(response.content))
+        self.assertEqual(parsed.errors, ['Tabuľka neobsahuje žiadne šifry.'])
+
+    def test_admin_import_only_for_superuser(self):
+        staff = User.objects.create_user(
+            'staff', email='staff@example.com', password='x', is_staff=True)
+        staff.user_permissions.set(Permission.objects.filter(
+            content_type__app_label='kos'))
+        self.client.force_login(staff)
+        url = reverse('admin:kos_year_import_puzzles', args=[self.year.pk])
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.get(
+            reverse('admin:kos_year_import_template')).status_code, 403)
+        response = self.client.get(reverse('admin:kos_year_changelist'))
+        self.assertNotContains(response, 'Importovať šifry')

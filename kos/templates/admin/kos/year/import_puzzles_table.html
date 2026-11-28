@@ -1,0 +1,28 @@
+<table class="import-preview">
+  <thead>
+    <tr><th>#</th><th>Šifra</th><th>Miesto</th><th>Riešenie</th><th>Skip po</th><th>Hinty</th></tr>
+  </thead>
+  <tbody>
+    {% for puzzle in puzzles %}
+    <tr>
+      <td>{{ puzzle.level }}</td>
+      <td>{{ puzzle.name }}</td>
+      <td>{{ puzzle.location }}</td>
+      <td>{{ puzzle.solution }}</td>
+      <td>{{ puzzle.skip_allowed_after }}</td>
+      <td>
+        <ol>
+          {% for hint in puzzle.hints %}
+          <li class="hint">
+            <strong>{% if hint.is_dead %}Riešenie{% else %}Hint{% endif %} po {{ hint.show_after }}</strong>
+            {% if hint.count_as_penalty %}(počíta sa do penalty){% endif %}
+            {% if hint.hint_penalty %}(penalta {{ hint.hint_penalty }}){% endif %}
+            <div>{{ hint.text|safe }}</div>
+          </li>
+          {% endfor %}
+        </ol>
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

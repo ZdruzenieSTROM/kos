@@ -44,6 +44,8 @@ django-crispy-forms==2.7
     # via
     #   -r requirements.in
     #   crispy-bootstrap4
+et-xmlfile==2.0.0
+    # via openpyxl
 hyperlink==21.0.0
     # via
     #   autobahn
@@ -56,6 +58,8 @@ incremental==24.11.0
     # via twisted
 msgpack==1.2.4 ; platform_python_implementation == 'CPython'
     # via autobahn
+openpyxl==3.1.5
+    # via -r requirements.in
 packaging==26.4
     # via incremental
 pycparser==3.12 ; implementation_name != 'PyPy'

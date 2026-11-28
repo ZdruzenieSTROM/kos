@@ -1,4 +1,6 @@
 """Admin for Kos app"""
+import base64
+import io
 import json
 
 from django import forms
@@ -8,12 +10,14 @@ from django.contrib.admin import helpers
 from django.core.exceptions import PermissionDenied
 from django.db.models import F
 from django.core.mail import EmailMultiAlternatives, get_connection
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html
 from django.utils.timezone import localtime
 
-from kos import models
+from kos import models, puzzle_import
 from kos.emails import html_to_text, wrap_html
 from kos.events import EVENT_TYPES, collect_events, group_events
 
@@ -262,10 +266,150 @@ class PuzzleAdmin(admin.ModelAdmin):
     search_fields = ('name',)
 
 
+class PuzzleImportForm(forms.Form):
+    file = forms.FileField(
+        label='Tabuľka (xlsx)', required=False,
+        help_text='Jeden riadok na šifru, stĺpce podľa šablóny.')
+    content = forms.CharField(widget=forms.HiddenInput, required=False)
+
+    # (prefix polí, nadpis, predvolený názov novej šifrovačky)
+    CATEGORIES = (('advanced', 'Pokročilí (P)', 'Pokročilí'),
+                  ('beginner', 'Začiatočníci (Z)', 'Začiatočníci'))
+
+    def __init__(self, *args, year, **kwargs):
+        super().__init__(*args, **kwargs)
+        games = year.games.select_related('year').order_by('pk')
+        for prefix, _, default_name in self.CATEGORIES:
+            self.fields[f'{prefix}_game'] = forms.ModelChoiceField(
+                label='Šifrovačka', queryset=games, required=False,
+                empty_label='— vytvoriť novú —')
+            self.fields[f'{prefix}_name'] = forms.CharField(
+                label='Názov novej', max_length=100, initial=default_name,
+                required=False)
+            self.fields[f'{prefix}_price_offline'] = forms.DecimalField(
+                label='Poplatok terénna', max_digits=5, decimal_places=2,
+                initial=0, min_value=0, required=False)
+            self.fields[f'{prefix}_price_online'] = forms.DecimalField(
+                label='Poplatok online', max_digits=5, decimal_places=2,
+                initial=0, min_value=0, required=False)
+
+    def categories(self):
+        """Polia zoskupené podľa kategórie pre šablónu"""
+        return [(title, [self[f'{prefix}_{name}'] for name in
+                         ('game', 'name', 'price_offline', 'price_online')])
+                for prefix, title, _ in self.CATEGORIES]
+
+    def clean(self):
+        cleaned_data = super().clean()
+        for prefix, title, _ in self.CATEGORIES:
+            game = cleaned_data.get(f'{prefix}_game')
+            if game is None:
+                name = (cleaned_data.get(f'{prefix}_name') or '').strip()
+                if not name:
+                    self.add_error(f'{prefix}_name',
+                                   f'Zadaj názov novej šifrovačky – {title}.')
+                game = puzzle_import.NewGame(
+                    name=name,
+                    price_offline=cleaned_data.get(
+                        f'{prefix}_price_offline') or 0,
+                    price_online=cleaned_data.get(f'{prefix}_price_online') or 0)
+            cleaned_data[prefix] = game
+        if cleaned_data.get('file'):
+            cleaned_data['data'] = cleaned_data['file'].read()
+        elif cleaned_data.get('content'):
+            try:
+                cleaned_data['data'] = base64.b64decode(
+                    cleaned_data['content'], validate=True)
+            except ValueError as exc:
+                raise forms.ValidationError(
+                    'Neplatný obsah súboru, nahraj ho znova.') from exc
+        else:
+            raise forms.ValidationError('Vyber súbor na import.')
+        return cleaned_data
+
+
 @admin.register(models.Year)
 class YearAdmin(admin.ModelAdmin):
     list_display = ('name', 'start', 'end', 'is_active', 'is_public',
                     'contact_email')
+
+    def get_list_display(self, request):
+        # Sprievodca importom šifier je iba pre superusera
+        if request.user.is_superuser:
+            return self.list_display + ('import_link',)
+        return self.list_display
+
+    @admin.display(description='Šifry')
+    def import_link(self, obj):
+        url = reverse('admin:kos_year_import_puzzles', args=[obj.pk])
+        return format_html('<a href="{}">Importovať šifry</a>', url)
+
+    def get_urls(self):
+        return [
+            path('<int:year_id>/import-puzzles/',
+                 self.admin_site.admin_view(self.import_puzzles_view),
+                 name='kos_year_import_puzzles'),
+            path('import-puzzles/template.xlsx',
+                 self.admin_site.admin_view(self.import_template_view),
+                 name='kos_year_import_template'),
+        ] + super().get_urls()
+
+    def import_template_view(self, request):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        response = HttpResponse(
+            puzzle_import.template_workbook(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        response['Content-Disposition'] = 'attachment; filename="sifry-sablona.xlsx"'
+        return response
+
+    def import_puzzles_view(self, request, year_id):
+        """Import šifier z xlsx: najprv náhľad a kontrola, potom potvrdenie"""
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        year = get_object_or_404(models.Year, pk=year_id)
+        form = PuzzleImportForm(
+            request.POST or None, request.FILES or None, year=year)
+        preview = None
+        errors = []
+        content = None
+        if request.method == 'POST' and form.is_valid():
+            data = form.cleaned_data['data']
+            advanced = form.cleaned_data['advanced']
+            beginner = form.cleaned_data['beginner']
+            if request.POST.get('confirm'):
+                try:
+                    result = puzzle_import.import_puzzles(
+                        io.BytesIO(data), year, advanced, beginner)
+                except puzzle_import.PuzzleImportError as exc:
+                    errors = exc.errors
+                else:
+                    self.message_user(
+                        request,
+                        f'Naimportovaných šifier: {len(result.advanced)} do '
+                        f'„{result.advanced_game}“ a „{result.beginner_game}“.',
+                        messages.SUCCESS)
+                    return redirect(
+                        reverse('admin:kos_game_changelist')
+                        + f'?year__id__exact={year.pk}')
+            else:
+                preview = puzzle_import.parse_workbook(io.BytesIO(data))
+                errors = preview.errors + \
+                    puzzle_import.check_games(year, advanced, beginner)
+                content = base64.b64encode(data).decode()
+
+        context = {
+            **self.admin_site.each_context(request),
+            'title': f'Import šifier – {year}',
+            'opts': self.model._meta,
+            'year': year,
+            'form': form,
+            'preview': preview,
+            'errors': errors,
+            'content': content,
+        }
+        return TemplateResponse(
+            request, 'admin/kos/year/import_puzzles.html', context)
 
 
 @admin.register(models.Game)
