@@ -264,8 +264,9 @@ class PuzzleAdmin(admin.ModelAdmin):
 
 @admin.register(models.Year)
 class YearAdmin(admin.ModelAdmin):
-    list_display = ('name', 'start', 'end', 'is_active', 'is_public',
+    list_display = ('name', 'slug', 'start', 'end', 'is_active', 'is_public',
                     'contact_email')
+    prepopulated_fields = {'slug': ('name',)}
 
 
 @admin.register(models.Game)

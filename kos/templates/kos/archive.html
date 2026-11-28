@@ -14,7 +14,7 @@
         <td>
 
             {% if year.solutions_public %}
-            <a href="{% url 'kos:puzzle-archive' pk=year.pk %}">Šifry a riešenia</a>
+            <a href="{% url 'kos:puzzle-archive' slug=year.slug %}">Šifry a riešenia</a>
             {% elif year_ended %}
             Zadania a riešenia šifier budú čoskoro zverejnené.
             {% else %}

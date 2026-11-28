@@ -772,3 +772,36 @@ class ResultsSkippedPuzzlesTest(TestCase):
         response = self.client.get(
             reverse('kos:results', kwargs={'pk': self.year.pk}))
         self.assertContains(response, '<td>-</td>', html=True)
+
+
+class PuzzleArchiveSlugTest(TestCase):
+    """Archív šifier je dostupný cez slug ročníka"""
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='KOS 2026', start=now() - timedelta(days=2),
+            end=now() - timedelta(days=1),
+            registration_deadline=now() - timedelta(days=3),
+            is_public=True, solutions_public=True)
+        Game.objects.create(name='Kategória A', year=self.year)
+
+    def test_slug_generated_from_name(self):
+        self.assertEqual(self.year.slug, 'kos-2026')
+
+    def test_archive_by_slug(self):
+        url = reverse('kos:puzzle-archive', kwargs={'slug': 'kos-2026'})
+        self.assertTrue(url.endswith('/archiv-sifier/kos-2026'))
+        self.assertContains(self.client.get(url), 'Kategória A')
+
+    def test_old_id_url_redirects_to_slug(self):
+        response = self.client.get(f'/archiv-sifier/{self.year.pk}')
+        self.assertRedirects(
+            response, reverse('kos:puzzle-archive',
+                              kwargs={'slug': 'kos-2026'}),
+            status_code=301)
+
+    def test_duplicate_name_gets_unique_slug(self):
+        other = Year.objects.create(
+            name='KOS 2026', start=now(), end=now(),
+            registration_deadline=now())
+        self.assertEqual(other.slug, 'kos-2026-2')

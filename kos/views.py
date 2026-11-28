@@ -14,10 +14,10 @@ from django.contrib.auth.views import LoginView
 from django.db import IntegrityError
 from django.dispatch import receiver
 from django.http import FileResponse
-from django.shortcuts import redirect, render
-from django.urls import reverse_lazy
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse, reverse_lazy
 from django.utils.timezone import now
-from django.views.generic import DetailView, FormView, ListView
+from django.views.generic import DetailView, FormView, ListView, RedirectView
 
 from .forms import AuthForm, ChangePasswordForm, EditTeamForm, RegisterForm
 from .models import (Game, Hint, Puzzle, PuzzleTeamState, Team, TeamMember,
@@ -384,6 +384,15 @@ class PuzzleArchiveView(DetailView):
                 pk=team.game_id) if team is not None else games.none()
         context['games'] = games
         return context
+
+class PuzzleArchiveLegacyRedirect(RedirectView):
+    """Presmeruje staré URL archívu s ID na URL so slugom"""
+    permanent = True
+
+    def get_redirect_url(self, *args, **kwargs):
+        year = get_object_or_404(Year, pk=kwargs['pk'])
+        return reverse('kos:puzzle-archive', kwargs={'slug': year.slug})
+
 
 class PuzzleArchiveLatest(PuzzleArchiveView, GetTeamMixin):
 
