@@ -86,6 +86,7 @@ class Game(models.Model):
                     'name': result_row.name,
                     'members_joined': result_row.members_joined(),
                     'solved_puzzles': result_row.solved_puzzles,
+                    'skipped_puzzles': result_row.skipped_puzzles,
                     'last_correct_submission': result_row.last_correct_submission
 
                 }
@@ -102,6 +103,8 @@ class Game(models.Model):
             last_correct_submission=Max(
                 'states__ended_at', filter=Q(states__solved=True)),
             solved_puzzles=Count('states', filter=Q(states__solved=True)),
+            skipped_puzzles=Count(
+                'states', filter=Q(states__skipped=True), distinct=True),
         ).order_by('-solved_puzzles', 'last_correct_submission')
         game_results['online_teams'] = self.add_places(
             results.filter(is_online=True))

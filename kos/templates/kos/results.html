@@ -41,6 +41,7 @@
                 <th>Názov tímu</th>
                 <th>Členovia tímu</th>
                 <th>Počet vyriešených šifier</th>
+                <th>Počet preskočených šifier</th>
                 <th>Posledné správne odovzdanie</th>
             </tr>
             {% for team in game.online_teams %}
@@ -49,6 +50,7 @@
                 <td>{{ team.name }}</td>
                 <td>{{ team.members_joined }}</td>
                 <td>{{ team.solved_puzzles }}</td>
+                <td>{% if team.skipped_puzzles is None %}?{% else %}{{ team.skipped_puzzles }}{% endif %}</td>
                 <!-- This needs to be displayed in the client's timezone -->
                 <td>{% if team.last_correct_submission %}{{ team.last_correct_submission|date:'H:i:s' }}{% else %}-{% endif %}</td>
             </tr>
@@ -65,6 +67,7 @@
                 <th>Názov tímu</th>
                 <th>Členovia tímu</th>
                 <th>Počet vyriešených šifier</th>
+                <th>Počet preskočených šifier</th>
                 <th>Posledné správne odovzdanie</th>
             </tr>
             {% for team in game.offline_teams %}
@@ -72,8 +75,8 @@
                 <td>{{ team.place }}.</td>
                 <td>{{ team.name }}</td>
                 <td>{{ team.members_joined }}</td>
-                </td>
                 <td>{{ team.solved_puzzles }}</td>
+                <td>{% if team.skipped_puzzles is None %}-{% else %}{{ team.skipped_puzzles }}{% endif %}</td>
                 <!-- This needs to be displayed in the client's timezone -->
                 <td>{% if team.last_correct_submission %}{{ team.last_correct_submission|date:'H:i:s' }}{% else %}-{% endif %}</td>
             </tr>
