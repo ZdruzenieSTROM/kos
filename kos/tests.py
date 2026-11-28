@@ -448,3 +448,151 @@ class HintsAndEventsTests(TestCase):
         response = self.client.get(
             reverse('admin:kos_team_change', args=[self.team.pk]))
         self.assertEqual(response.status_code, 200)
+
+
+class SubmitAfterGameEndTest(TestCase):
+    """Po konci hry sa nesmie dať odovzdať riešenie, ani keď má tím
+    ešte načítanú stránku (regresia pre issue #152)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current - timedelta(hours=5),
+            end=current + timedelta(hours=1),
+            is_public=True,
+            is_active=True,
+            registration_deadline=current - timedelta(days=1),
+        )
+        self.game = Game.objects.create(name='Hlavná', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Šifra', game=self.game, solution='RIESENIE',
+            unlock_code='KOD', file='zadanie.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.user = User.objects.create_user(
+            'team@example.com', 'team@example.com', 'tajneheslo123')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        PuzzleTeamState.get_or_create(team=self.team, puzzle=self.puzzle)
+        self.client.force_login(self.user)
+
+    def end_game(self):
+        self.year.end = now() - timedelta(minutes=1)
+        self.year.save()
+
+    def test_can_submit_during_game(self):
+        self.assertTrue(self.puzzle.can_team_submit(self.team))
+        self.assertTrue(self.puzzle.can_team_skip(self.team))
+
+    def test_cannot_submit_or_skip_after_end(self):
+        self.end_game()
+        self.puzzle.refresh_from_db()
+        self.assertFalse(self.puzzle.can_team_submit(self.team))
+        self.assertFalse(self.puzzle.can_team_skip(self.team))
+
+    def test_post_after_end_is_rejected(self):
+        self.end_game()
+        self.client.post(reverse('kos:game'), {
+            'answer': 'RIESENIE', 'puzzle': self.puzzle.pk})
+        state = PuzzleTeamState.objects.get(
+            team=self.team, puzzle=self.puzzle)
+        self.assertFalse(state.solved)
+        self.assertFalse(state.submissions.exists())
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.current_level, 1)
+
+
+class PuzzleOtherGameAccessTest(TestCase):
+    """Tím nesmie pristupovať k šifrám z inej kategórie (hry) cez URL"""
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='2026', start=now() - timedelta(hours=1),
+            end=now() + timedelta(hours=5),
+            registration_deadline=now() - timedelta(days=1))
+        self.game = Game.objects.create(name='Hra', year=self.year)
+        self.other_game = Game.objects.create(name='Iná hra', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Moja', game=self.game, solution='a', unlock_code='u',
+            file='moja.pdf', level=1, skip_allowed_after=timedelta(0))
+        self.other_puzzle = Puzzle.objects.create(
+            name='Cudzia', game=self.other_game, solution='b', unlock_code='v',
+            file='cudzia.pdf', level=1, skip_allowed_after=timedelta(0))
+        self.other_hint = Hint.objects.create(
+            puzzle=self.other_puzzle, text='hint', show_after=timedelta(0),
+            count_as_penalty=False)
+        self.user = User.objects.create_user(
+            'tim', email='tim@example.com', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        self.client.force_login(self.user)
+
+    def test_cannot_open_puzzle_from_other_game(self):
+        response = self.client.get(
+            reverse('kos:puzzle', args=[self.other_puzzle.pk]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_cannot_submit_to_puzzle_from_other_game(self):
+        self.client.post(reverse('kos:game'), {
+            'answer': 'b', 'puzzle': self.other_puzzle.pk})
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.current_level, 1)
+        self.assertFalse(PuzzleTeamState.objects.filter(
+            team=self.team, puzzle=self.other_puzzle).exists())
+
+    def test_cannot_skip_or_take_hint_from_other_game(self):
+        self.assertFalse(self.other_puzzle.can_team_skip(self.team))
+        self.assertFalse(self.other_hint.can_team_take(self.team))
+        response = self.client.post(
+            reverse('kos:hint', args=[self.other_hint.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.team.hints_taken.exists())
+
+    def test_permission_checks_ok_for_own_game(self):
+        self.assertTrue(self.puzzle.is_in_team_game(self.team))
+        self.assertFalse(self.other_puzzle.is_in_team_game(self.team))
+        self.assertFalse(self.puzzle.is_in_team_game(None))
+
+
+class PuzzleOtherGameAfterGameTest(TestCase):
+    """Po zverejnení riešení neverejného ročníka vidí tím len svoju kategóriu"""
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='2026', start=now() - timedelta(days=2),
+            end=now() - timedelta(days=1),
+            registration_deadline=now() - timedelta(days=3),
+            is_public=False, solutions_public=True)
+        self.game = Game.objects.create(name='Moja kategória', year=self.year)
+        self.other_game = Game.objects.create(
+            name='Cudzia kategória', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Moja', game=self.game, solution='a', unlock_code='u',
+            file='moja.pdf', pdf_solution='moja_r.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.other_puzzle = Puzzle.objects.create(
+            name='Cudzia', game=self.other_game, solution='b', unlock_code='v',
+            file='cudzia.pdf', pdf_solution='cudzia_r.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.user = User.objects.create_user(
+            'tim', email='tim@example.com', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game)
+        self.client.force_login(self.user)
+
+    def test_cannot_open_other_game_puzzle_or_solution(self):
+        for name in ('kos:puzzle', 'kos:puzzle-solution'):
+            response = self.client.get(
+                reverse(name, args=[self.other_puzzle.pk]))
+            self.assertEqual(response.status_code, 403)
+
+    def test_archive_lists_only_own_game(self):
+        response = self.client.get(reverse('kos:puzzle-archive-latest'))
+        self.assertContains(response, 'Moja kategória')
+        self.assertNotContains(response, 'Cudzia kategória')
+
+    def test_public_year_shows_all_games(self):
+        self.year.is_public = True
+        self.year.save()
+        response = self.client.get(reverse('kos:puzzle-archive-latest'))
+        self.assertContains(response, 'Cudzia kategória')

@@ -39,6 +39,10 @@ class Year(models.Model):
     def __str__(self):
         return self.name
 
+    def is_running(self) -> bool:
+        """Vráti, či práve prebieha hra (medzi začiatkom a koncom)"""
+        return self.start <= now() <= self.end
+
 
 class Game(models.Model):
     """Šifrovacia hra/ ročník šifrovačky"""
@@ -154,10 +158,24 @@ class Puzzle(models.Model):
             '-submitted_at')[0].submitted_at
         return time_of_last_submission + timedelta(seconds=60) - now()
 
+    def is_game_running(self) -> bool:
+        """Vráti, či hra, do ktorej šifra patrí, práve prebieha"""
+        return self.game is not None and self.game.year is not None \
+            and self.game.year.is_running()
+
+    def is_in_team_game(self, team) -> bool:
+        """Skontroluje, či šifra patrí do hry (kategórie) daného tímu"""
+        return team is not None and self.game_id is not None and self.game_id == team.game_id
+
     def can_team_submit(self, team):
-        return team.current_level >= self.level and not self.team_timeout(team) > timedelta(0) and not self.has_team_passed(team)
+        return self.is_in_team_game(team) and self.is_game_running() \
+            and team.current_level >= self.level \
+            and not self.team_timeout(team) > timedelta(0) \
+            and not self.has_team_passed(team)
 
     def can_team_skip(self, team):
+        if not self.is_in_team_game(team) or not self.is_game_running():
+            return False
         started_at = PuzzleTeamState.objects.get(
             team=team, puzzle=self).started_at
         if started_at is None:
@@ -191,6 +209,8 @@ class Puzzle(models.Model):
 
     def can_team_see(self, team):
         """Skontroluje, či tím môže vidieť zadanie šifry"""
+        if not self.is_in_team_game(team):
+            return False
         return team.is_online or self.team_submissions(team).filter(
             is_submitted_as_unlock_code=True,
             correct=True
@@ -265,9 +285,12 @@ class Hint(models.Model):
         return set(team.hints_taken.all()).issuperset(set(self.prerequisites.all()))
 
     def can_team_take(self, team):
+        if not self.puzzle.is_in_team_game(team):
+            return False
         time_to_take = self.get_time_to_take(team)
         return (
-            self.all_prerequisites_met(team)
+            self.puzzle.is_game_running()
+            and self.all_prerequisites_met(team)
             and not time_to_take > timedelta(0)
             and not team.hints_taken.filter(pk=self.pk).exists()
             and not self.puzzle.has_team_passed(team)
