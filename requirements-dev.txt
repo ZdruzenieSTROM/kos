@@ -74,6 +74,10 @@ django-crispy-forms==2.7
     #   -c requirements.txt
     #   -r requirements.in
     #   crispy-bootstrap4
+et-xmlfile==2.0.0
+    # via
+    #   -c requirements.txt
+    #   openpyxl
 hyperlink==21.0.0
     # via
     #   -c requirements.txt
@@ -98,6 +102,10 @@ msgpack==1.2.4 ; platform_python_implementation == 'CPython'
     #   autobahn
 mypy-extensions==1.2.0
     # via isort
+openpyxl==3.1.5
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 packaging==26.4
     # via
     #   -c requirements.txt

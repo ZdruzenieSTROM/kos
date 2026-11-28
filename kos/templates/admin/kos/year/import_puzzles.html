@@ -1,0 +1,81 @@
+{% extends "admin/base_site.html" %}
+{% load i18n admin_urls %}
+
+{% block extrahead %}
+{{ block.super }}
+<style>
+  .import-preview td { vertical-align: top; }
+  .import-preview .hint { max-width: 420px; }
+  .import-errors li { color: #ba2121; }
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">{% translate 'Home' %}</a>
+  &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+  &rsaquo; <a href="{% url opts|admin_urlname:'change' year.pk %}">{{ year }}</a>
+  &rsaquo; Import šifier
+</div>
+{% endblock %}
+
+{% block content %}
+<p>
+  Nahraj xlsx tabuľku so šiframi. Z každého riadku sa vytvorí šifra pre pokročilých aj začiatočníkov
+  vrátane hintov. Pred uložením sa zobrazí náhľad.
+  <a href="{% url 'admin:kos_year_import_template' %}">Stiahnuť šablónu</a>.
+</p>
+
+<form method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  {% if errors %}
+  <div class="errornote">Import nie je možné vykonať:</div>
+  <ul class="import-errors">
+    {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  {{ form.non_field_errors }}
+  {% if not content %}
+  <fieldset class="module aligned">
+    <div class="form-row">
+      {{ form.file.errors }}
+      {{ form.file.label_tag }} {{ form.file }}
+      <div class="help">{{ form.file.help_text }}</div>
+    </div>
+  </fieldset>
+  {% endif %}
+
+  {% for title, fields in form.categories %}
+  <fieldset class="module aligned">
+    <h2>{{ title }}</h2>
+    <div class="description">Vyber existujúcu šifrovačku ročníka bez šifier, alebo sa pri importe vytvorí nová.</div>
+    {% for field in fields %}
+    <div class="form-row">
+      {{ field.errors }}
+      {{ field.label_tag }} {{ field }}
+    </div>
+    {% endfor %}
+  </fieldset>
+  {% endfor %}
+
+  {% if preview and not errors %}
+  <input type="hidden" name="content" value="{{ content }}">
+  <h2>Náhľad</h2>
+  <h3>Pokročilí (P)</h3>
+  {% include "admin/kos/year/import_puzzles_table.html" with puzzles=preview.advanced %}
+  <h3>Začiatočníci (Z)</h3>
+  {% include "admin/kos/year/import_puzzles_table.html" with puzzles=preview.beginner %}
+
+  <div class="submit-row">
+    <input type="submit" class="default" name="confirm" value="Potvrdiť import">
+    <a href="" class="button cancel-link">Nahrať iný súbor</a>
+  </div>
+  {% else %}
+  <div class="submit-row">
+    <input type="submit" class="default" value="Skontrolovať">
+  </div>
+  {% endif %}
+</form>
+{% endblock %}
