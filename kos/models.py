@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import models
 from django.db.models import Count, Max, Q
+from django.utils.text import slugify
 from django.utils.timezone import now
 from unidecode import unidecode
 
@@ -20,6 +21,9 @@ class Year(models.Model):
         verbose_name_plural = 'Ročníky'
 
     name = models.CharField(max_length=100)
+    slug = models.SlugField(
+        max_length=100, unique=True, verbose_name='Slug',
+        help_text='Použije sa v URL archívu, napr. kos-2026')
     start = models.DateTimeField(verbose_name='Začiatok hry')
     end = models.DateTimeField(verbose_name='Koniec hry')
     is_public = models.BooleanField(verbose_name='Verejná hra', default=True)
@@ -38,6 +42,15 @@ class Year(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            base = slugify(unidecode(self.name)) or 'rocnik'
+            slug, i = base, 2
+            while Year.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+                slug, i = f'{base}-{i}', i + 1
+            self.slug = slug
+        super().save(*args, **kwargs)
 
     def is_running(self) -> bool:
         """Vráti, či práve prebieha hra (medzi začiatkom a koncom)"""
