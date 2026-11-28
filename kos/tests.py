@@ -596,3 +596,128 @@ class PuzzleOtherGameAfterGameTest(TestCase):
         self.year.save()
         response = self.client.get(reverse('kos:puzzle-archive-latest'))
         self.assertContains(response, 'Cudzia kategória')
+
+
+class TeamPaymentTest(TestCase):
+    """Platba sa vyžaduje podľa poplatku za aktuálnu verziu tímu a uhradená
+    suma sa pri registrácii nenastavuje automaticky (regresia pre issue #135)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current + timedelta(days=7),
+            end=current + timedelta(days=8),
+            is_public=True,
+            is_active=True,
+            registration_deadline=current + timedelta(days=1),
+        )
+        self.game = Game.objects.create(
+            name='Hlavná', year=self.year, price_online=0, price_offline=10)
+        self.user = User.objects.create_user(
+            'team@example.com', 'team@example.com', 'tajneheslo123')
+
+    def make_team(self, is_online, amount_paid=0, name='Tím', user=None):
+        user = user or self.user
+        return Team.objects.create(
+            name=name, user=user, game=self.game,
+            is_online=is_online, amount_paid=amount_paid, email=user.email)
+
+    def test_online_signup_does_not_set_amount_paid(self):
+        self.client.post(reverse('kos:registration'), {
+            'team_name': 'Nový tím',
+            'email': 'new@example.com',
+            'password': 'tajneheslo123',
+            'password2': 'tajneheslo123',
+            'team_member_1': 'Jano',
+            'game': self.game.pk,
+            'is_online': 'on',
+        })
+        team = Team.objects.get(name='Nový tím')
+        self.assertTrue(team.is_online)
+        self.assertEqual(team.amount_paid, 0)
+        self.assertFalse(team.payment_required)
+
+    def test_switch_to_offline_requires_payment(self):
+        team = self.make_team(is_online=True)
+        self.assertFalse(team.payment_outstanding)
+        self.client.force_login(self.user)
+        self.client.post(reverse('kos:change-profile'), {
+            'team_name': 'Tím', 'team_member_1': 'Jano'})
+        team.refresh_from_db()
+        self.assertFalse(team.is_online)
+        self.assertTrue(team.payment_required)
+        self.assertTrue(team.payment_outstanding)
+
+    def test_switch_to_pricier_version_needs_top_up(self):
+        self.game.price_online = 5
+        self.game.save()
+        team = self.make_team(is_online=True, amount_paid=5)
+        self.assertTrue(team.paid)
+        team.is_online = False
+        self.assertFalse(team.paid)
+        self.assertEqual(team.amount_due, 5)
+
+    def test_profile_hides_payment_for_free_version(self):
+        self.make_team(is_online=True)
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('kos:change-profile'))
+        self.assertNotContains(response, 'Platbu za súťaž zatiaľ neevidujeme')
+        self.assertNotContains(response, 'Platba prijatá')
+
+    def test_profile_shows_payment_status_for_paid_version(self):
+        team = self.make_team(is_online=False)
+        self.client.force_login(self.user)
+        url = reverse('kos:change-profile')
+        self.assertContains(
+            self.client.get(url), 'Platbu za súťaž zatiaľ neevidujeme')
+        team.amount_paid = 4
+        team.save()
+        self.assertContains(self.client.get(url), 'zostáva doplatiť 6.00')
+        team.mark_paid()
+        self.assertContains(self.client.get(url), 'Platba prijatá')
+
+    def test_admin_mark_paid_action_and_filter(self):
+        admin_user = User.objects.create_superuser(
+            'admin@example.com', 'admin@example.com', 'tajneheslo123')
+        self.client.force_login(admin_user)
+        offline = self.make_team(is_online=False, name='Offline')
+        partial = self.make_team(
+            is_online=False, amount_paid=3, name='Čiastočne',
+            user=User.objects.create_user('p@example.com', 'p@example.com', 'x'))
+        free = self.make_team(
+            is_online=True, name='Online',
+            user=User.objects.create_user('o@example.com', 'o@example.com', 'x'))
+        url = reverse('admin:kos_team_changelist')
+
+        def filtered(value):
+            response = self.client.get(url, {'payment': value})
+            return set(response.context['cl'].queryset)
+
+        self.assertEqual(filtered('unpaid'), {offline})
+        self.assertEqual(filtered('partial'), {partial})
+        self.assertEqual(filtered('paid'), set())
+        self.assertEqual(filtered('free'), {free})
+
+        self.client.post(url, {
+            'action': 'mark_paid',
+            helpers.ACTION_CHECKBOX_NAME: [offline.pk, partial.pk],
+        })
+        offline.refresh_from_db()
+        partial.refresh_from_db()
+        self.assertEqual(offline.amount_paid, 10)
+        self.assertEqual(partial.amount_paid, 10)
+        self.assertEqual(filtered('paid'), {offline, partial})
+
+    def test_admin_form_mark_paid_checkbox(self):
+        from kos.admin import TeamAdminForm
+        team = self.make_team(is_online=False)
+        form = TeamAdminForm(instance=team, data={
+            'name': team.name, 'game': self.game.pk, 'current_level': 1,
+            'amount_paid': '0', 'is_public': 'on', 'mark_paid': 'on',
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        team.refresh_from_db()
+        self.assertEqual(team.amount_paid, 10)
+        self.assertTrue(team.paid)

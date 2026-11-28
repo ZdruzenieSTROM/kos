@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.core.exceptions import PermissionDenied
+from django.db.models import F
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
@@ -73,6 +74,54 @@ class EmailConfirmedFilter(admin.SimpleListFilter):
         return queryset
 
 
+class PaymentStatusFilter(admin.SimpleListFilter):
+    """Stav platby podľa poplatku za aktuálnu verziu hry tímu"""
+    title = 'stav platby'
+    parameter_name = 'payment'
+
+    def lookups(self, request, model_admin):
+        return (
+            ('unpaid', 'Neuhradené'),
+            ('partial', 'Čiastočne uhradené'),
+            ('paid', 'Uhradené'),
+            ('free', 'Bez poplatku'),
+        )
+
+    def queryset(self, request, queryset):
+        queryset = queryset.annotate(_price=models.Team.price_expression())
+        required = queryset.filter(_price__gt=0)
+        if self.value() == 'unpaid':
+            return required.filter(amount_paid__lte=0)
+        if self.value() == 'partial':
+            return required.filter(
+                amount_paid__gt=0, amount_paid__lt=F('_price'))
+        if self.value() == 'paid':
+            return required.filter(amount_paid__gte=F('_price'))
+        if self.value() == 'free':
+            return queryset.filter(_price__lte=0)
+        return queryset
+
+
+class TeamAdminForm(forms.ModelForm):
+    mark_paid = forms.BooleanField(
+        label='Označiť ako uhradené', required=False,
+        help_text='Nastaví uhradenú sumu na výšku poplatku za aktuálnu verziu hry.')
+
+    class Meta:
+        model = models.Team
+        fields = '__all__'
+
+    def clean(self):
+        cleaned_data = super().clean()
+        game = cleaned_data.get('game')
+        if cleaned_data.get('mark_paid') and game is not None:
+            price = (game.price_online if cleaned_data.get('is_online')
+                     else game.price_offline)
+            amount_paid = cleaned_data.get('amount_paid') or 0
+            cleaned_data['amount_paid'] = max(amount_paid, price)
+        return cleaned_data
+
+
 class TeamEmailForm(forms.Form):
     subject = forms.CharField(label='Predmet', max_length=200)
     body = forms.CharField(label='Text správy', widget=forms.Textarea(
@@ -87,12 +136,30 @@ class TeamEmailForm(forms.Form):
 
 @admin.register(models.Team)
 class TeamAdmin(admin.ModelAdmin):
-    list_display = ('name', 'game', 'is_online', 'paid')
-    list_filter = ('game', 'is_online', 'paid', EmailConfirmedFilter)
+    form = TeamAdminForm
+    list_display = ('name', 'game', 'is_online', 'payment_status')
+    list_filter = ('game', 'is_online', PaymentStatusFilter, EmailConfirmedFilter)
     inlines = [TeamMemberInline, HintTakenInline]
     search_fields = ('name',)
+    list_select_related = ('game',)
 
-    actions = ['send_email', 'delete_users']
+    @admin.display(description='Platba', ordering='amount_paid')
+    def payment_status(self, team):
+        if not team.payment_required:
+            return '—'
+        return f'{team.amount_paid} / {team.price} €'
+
+    actions = ['send_email', 'delete_users', 'mark_paid']
+
+    @admin.action(description='Označiť vybrané tímy ako uhradené',
+                  permissions=['change'])
+    def mark_paid(self, request, queryset):
+        """Nastaví uhradenú sumu na výšku poplatku za aktuálnu verziu hry"""
+        teams = list(queryset.select_related('game'))
+        for team in teams:
+            team.mark_paid()
+        self.message_user(
+            request, f'Označených ako uhradené: {len(teams)}', messages.SUCCESS)
 
     @admin.action(description='Zmaž používateľov vybraných tímov',
                   permissions=['delete'])
