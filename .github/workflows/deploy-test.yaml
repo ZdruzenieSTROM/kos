@@ -10,36 +10,10 @@ jobs:
         with:
           path: kos-test
 
-      - name: Configure deployment SSH
-        env:
-          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.WEBSTROM_DEPLOY_SSH_PRIVATE_KEY }}
-        run: |
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > ~/.ssh/kos-test-deploy
-          chmod 600 ~/.ssh/kos-test-deploy
-          ssh-keyscan -H server.strom.sk >> ~/.ssh/known_hosts
-          cat >> ~/.ssh/config <<'SSH_CONFIG'
-          Host server.strom.sk
-            IdentityFile ~/.ssh/kos-test-deploy
-            IdentitiesOnly yes
-          SSH_CONFIG
-
-      - name: Deploy with current Docker Compose
-        env:
-          DOCKER_HOST: ssh://webstrom@server.strom.sk
-        run: |
-          docker compose version
-          EXISTING_CONTAINER=$(docker ps --filter publish=8430 --format '{{.ID}}')
-          test -n "$EXISTING_CONTAINER"
-          DB_PATH=$(docker inspect --format '{{ range .Mounts }}{{ if eq .Destination "/app/db.sqlite3" }}{{ .Source }}{{ end }}{{ end }}' "$EXISTING_CONTAINER")
-          test "$DB_PATH" = /data/www/kos-test/db.sqlite3
-          PROJECT_NAME=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' "$EXISTING_CONTAINER")
-          test -n "$PROJECT_NAME"
-          test "$PROJECT_NAME" != '<no value>'
-          echo "Updating existing test deployment: $PROJECT_NAME"
-          docker compose --project-name "$PROJECT_NAME" --file kos-test/compose-test.yaml config --quiet
-          docker compose --project-name "$PROJECT_NAME" --file kos-test/compose-test.yaml up --build --force-recreate --detach
-
-      - name: Remove deployment SSH key
-        if: always()
-        run: rm -f ~/.ssh/kos-test-deploy
+      - uses: ZdruzenieSTROM/docker-deployment-action@v2
+        with:
+          remote_docker_host: webstrom@server.strom.sk
+          ssh_private_key: ${{ secrets.WEBSTROM_DEPLOY_SSH_PRIVATE_KEY }}
+          ssh_public_key: ${{ secrets.WEBSTROM_DEPLOY_SSH_PUBLIC_KEY }}
+          stack_file_name: kos-test/compose-test.yaml
+          args: up --build --force-recreate --detach
