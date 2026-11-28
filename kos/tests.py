@@ -721,3 +721,54 @@ class TeamPaymentTest(TestCase):
         team.refresh_from_db()
         self.assertEqual(team.amount_paid, 10)
         self.assertTrue(team.paid)
+
+
+class ResultsSkippedPuzzlesTest(TestCase):
+    """Výsledková listina zobrazuje počet preskočených šifier (issue #147)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current - timedelta(hours=5),
+            end=current + timedelta(hours=1),
+            is_public=True,
+            registration_deadline=current - timedelta(days=1),
+        )
+        self.game = Game.objects.create(name='Hlavná', year=self.year)
+        puzzles = [
+            Puzzle.objects.create(
+                name=f'Šifra {level}', game=self.game, solution='RIESENIE',
+                unlock_code=f'KOD{level}', file='zadanie.pdf', level=level,
+                skip_allowed_after=timedelta(0))
+            for level in (1, 2, 3)
+        ]
+        self.team = Team.objects.create(
+            name='Tím', game=self.game, is_online=True, is_public=True)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[0], solved=True, ended_at=current)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[1], skipped=True, ended_at=current)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[2], skipped=True, ended_at=current)
+
+    def test_generate_results_counts_skipped(self):
+        row = self.game.generate_results()['online_teams'][0]
+        self.assertEqual(row['solved_puzzles'], 1)
+        self.assertEqual(row['skipped_puzzles'], 2)
+
+    def test_results_page_shows_skipped_column(self):
+        response = self.client.get(
+            reverse('kos:results', kwargs={'pk': self.year.pk}))
+        self.assertContains(response, 'Počet preskočených šifier')
+        self.assertContains(response, '<td>2</td>', html=True)
+
+    def test_old_frozen_results_without_skipped(self):
+        self.game.frozen_results_json = (
+            '{"name": "x", "offline_teams": [], "online_teams": [{"place": 1, '
+            '"name": "Tím", "members_joined": "", "solved_puzzles": 1, '
+            '"last_correct_submission": null}]}')
+        self.game.save()
+        response = self.client.get(
+            reverse('kos:results', kwargs={'pk': self.year.pk}))
+        self.assertContains(response, '<td>-</td>', html=True)
