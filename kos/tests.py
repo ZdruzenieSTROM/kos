@@ -13,8 +13,10 @@ from django.urls import reverse
 from django.utils.timezone import now
 
 from kos.emails import html_to_text
+from kos.events import collect_events, group_events
 from kos.forms import RegisterForm
-from kos.models import Game, Hint, Puzzle, PuzzleTeamState, Team, Year
+from kos.models import (Game, Hint, HintTaken, Puzzle, PuzzleTeamState,
+                        Submission, Team, Year)
 
 User = get_user_model()
 
@@ -327,6 +329,125 @@ class HtmlToTextTests(TestCase):
             html_to_text(html),
             'Info\n\nRiadok jeden\nriadok dva\n\n- prvý\n- druhý\n\n'
             '1. a\n2. b\n\nhttps://x.sk & koniec')
+
+
+class HintsAndEventsTests(TestCase):
+    """Čas zobratia hintov, odovzdania a admin stránka Udalosti"""
+
+    def setUp(self):
+        year = Year.objects.create(
+            name='2026', start=now() - timedelta(hours=3),
+            end=now() + timedelta(hours=3),
+            registration_deadline=now() - timedelta(days=1))
+        self.game = Game.objects.create(name='Hra', year=year)
+        self.puzzle = Puzzle.objects.create(
+            name='Prvá', game=self.game, solution='abc', level=1,
+            skip_allowed_after=timedelta(hours=1))
+        self.puzzle2 = Puzzle.objects.create(
+            name='Druhá', game=self.game, solution='xyz', level=2,
+            skip_allowed_after=timedelta(hours=1))
+        self.hint = Hint.objects.create(
+            puzzle=self.puzzle, text='<b>Nápoveda</b>', show_after=timedelta(0),
+            count_as_penalty=True)
+        self.dead = Hint.objects.create(
+            puzzle=self.puzzle, text='Postup', show_after=timedelta(0),
+            count_as_penalty=False, is_dead=True)
+        self.dead.prerequisites.add(self.hint)
+        self.user = User.objects.create_user('tim', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        self.other_team = Team.objects.create(
+            name='Iný', game=self.game, is_online=True)
+        self.state = PuzzleTeamState.get_or_create(self.team, self.puzzle)
+        PuzzleTeamState.get_or_create(self.other_team, self.puzzle)
+        self.admin = User.objects.create_superuser('admin', password='x')
+
+    def test_hint_view_records_taken_at(self):
+        self.client.force_login(self.user)
+        before = now()
+        self.client.post(reverse('kos:hint', kwargs={'pk': self.hint.pk}))
+        taken = HintTaken.objects.get(team=self.team, hint=self.hint)
+        self.assertGreaterEqual(taken.taken_at, before)
+        self.assertIn(self.hint, self.team.hints_taken.all())
+
+    def test_prerequisites_and_penalties_use_through_model(self):
+        self.assertFalse(self.dead.all_prerequisites_met(self.team))
+        self.team.hints_taken.add(self.hint)
+        self.assertTrue(self.dead.all_prerequisites_met(self.team))
+        self.assertFalse(self.hint.can_team_take(self.team))
+        self.assertEqual(self.team.get_penalties(2), 1)
+
+    def test_submitted_at_not_changed_on_save(self):
+        self.state.submit_solution('zle')
+        submission = Submission.objects.get()
+        original = submission.submitted_at
+        submission.competitor_answer = 'ine'
+        submission.save()
+        submission.refresh_from_db()
+        self.assertEqual(submission.submitted_at, original)
+
+    def test_collect_events_merges_sources(self):
+        self.state.submit_solution('zle')
+        self.team.hints_taken.add(self.hint)
+        self.team.hints_taken.add(self.dead, through_defaults={'taken_at': None})
+        self.state.submit_solution('abc')
+        events = collect_events(self.game, team=self.team)
+        self.assertEqual(
+            [e.type for e in events],
+            ['start', 'submission', 'hint', 'submission', 'solved', 'dead'])
+        self.assertIsNone(events[-1].time)
+        self.assertEqual(
+            [e.type for e in collect_events(self.game, types=['start'])],
+            ['start', 'start'])
+        descending = collect_events(self.game, team=self.team, descending=True)
+        self.assertEqual(descending[0].type, 'solved')
+
+    def test_group_events_by_team(self):
+        groups = group_events(collect_events(self.game), 'team')
+        self.assertEqual([group for group, _ in groups],
+                         [self.other_team, self.team])
+
+    def test_events_admin_view(self):
+        self.state.submit_solution('zle')
+        self.client.force_login(self.admin)
+        url = reverse('admin:kos_gameevent_changelist')
+        response = self.client.get(url, {
+            'game': self.game.pk, 'team': self.team.pk, 'group_by': 'puzzle'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'zle')
+        self.assertEqual(len(response.context['groups']), 1)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_events_admin_view_requires_permission(self):
+        staff = User.objects.create_user('staff', password='x', is_staff=True)
+        self.client.force_login(staff)
+        response = self.client.get(
+            reverse('admin:kos_gameevent_changelist'), {'game': self.game.pk})
+        self.assertEqual(response.status_code, 403)
+
+    def test_events_in_admin_menu(self):
+        url = reverse('admin:kos_gameevent_changelist')
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse('admin:index'))
+        self.assertContains(response, f'href="{url}"')
+        self.assertNotContains(response, f'href="{url}add/"')
+        # Staff bez oprávnení položku v menu nevidí
+        staff = User.objects.create_user('staff', password='x', is_staff=True)
+        staff.user_permissions.add(
+            Permission.objects.get(codename='view_puzzleteamstate'))
+        self.client.force_login(staff)
+        self.assertNotContains(self.client.get(reverse('admin:index')), f'href="{url}"')
+
+    def test_admin_changelists_render(self):
+        self.team.hints_taken.add(self.hint)
+        self.state.submit_solution('zle')
+        self.client.force_login(self.admin)
+        for name in ('puzzleteamstate', 'submission', 'hinttaken', 'game'):
+            response = self.client.get(reverse(f'admin:kos_{name}_changelist'))
+            self.assertEqual(response.status_code, 200, name)
+        response = self.client.get(
+            reverse('admin:kos_team_change', args=[self.team.pk]))
+        self.assertEqual(response.status_code, 200)
 
 
 class SubmitAfterGameEndTest(TestCase):

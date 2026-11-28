@@ -5,11 +5,16 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
+from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMultiAlternatives, get_connection
 from django.template.response import TemplateResponse
+from django.urls import path, reverse
+from django.utils.html import format_html
+from django.utils.timezone import localtime
 
 from kos import models
 from kos.emails import html_to_text, wrap_html
+from kos.events import EVENT_TYPES, collect_events, group_events
 
 # pylint: disable=missing-docstring
 
@@ -46,6 +51,13 @@ class TeamMemberInline(admin.TabularInline):
     model = models.TeamMember
 
 
+class HintTakenInline(admin.TabularInline):
+    model = models.HintTaken
+    fields = ('hint', 'taken_at')
+    autocomplete_fields = ('hint',)
+    extra = 0
+
+
 class EmailConfirmedFilter(admin.SimpleListFilter):
     title = 'email potvrdený'
     parameter_name = 'email_confirmed'
@@ -77,7 +89,8 @@ class TeamEmailForm(forms.Form):
 class TeamAdmin(admin.ModelAdmin):
     list_display = ('name', 'game', 'is_online', 'paid')
     list_filter = ('game', 'is_online', 'paid', EmailConfirmedFilter)
-    inlines = [TeamMemberInline]
+    inlines = [TeamMemberInline, HintTakenInline]
+    search_fields = ('name',)
 
     actions = ['send_email', 'delete_users']
 
@@ -179,6 +192,7 @@ class TeamAdmin(admin.ModelAdmin):
 class PuzzleAdmin(admin.ModelAdmin):
     list_display = ('name', 'game', 'location')
     list_filter = ('game',)
+    search_fields = ('name',)
 
 
 @admin.register(models.Year)
@@ -189,8 +203,13 @@ class YearAdmin(admin.ModelAdmin):
 
 @admin.register(models.Game)
 class GameAdmin(admin.ModelAdmin):
-    list_display = ('name', 'year')
+    list_display = ('name', 'year', 'events_link')
     list_filter = ('year',)
+
+    @admin.display(description='Udalosti')
+    def events_link(self, obj):
+        url = reverse('admin:kos_gameevent_changelist')
+        return format_html('<a href="{}?game={}">Udalosti</a>', url, obj.pk)
 
     actions = ["freeze_results", "delete_users"]
 
@@ -211,15 +230,167 @@ class GameAdmin(admin.ModelAdmin):
             models.Team.objects.filter(game__in=queryset))
 
 
+@admin.register(models.GameEvent)
+class GameEventAdmin(admin.ModelAdmin):
+    """
+    Položka „Udalosti“ v menu adminu. Namiesto zoznamu záznamov zobrazí
+    časovú os udalostí tímov (začiatky, odovzdania, hinty, vyriešenia, skipy)."""
+
+    def has_view_permission(self, request, obj=None):
+        # Proxy model nemá vlastné oprávnenia, stačí vidieť zdrojové dáta
+        return (request.user.has_perm('kos.view_puzzleteamstate')
+                and request.user.has_perm('kos.view_submission')
+                and request.user.has_perm('kos.view_hinttaken'))
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_urls(self):
+        # Iba stránka s udalosťami, žiadne detaily/pridávanie
+        return [path('', self.admin_site.admin_view(self.changelist_view),
+                     name='kos_gameevent_changelist')]
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        form = EventFilterForm(request.GET or None)
+        groups = None
+        if form.is_valid():
+            data = form.cleaned_data
+            events = collect_events(
+                data['game'], team=data['team'], puzzle=data['puzzle'],
+                types=data['types'], descending=data['order'] == 'desc')
+            groups = group_events(events, data['group_by'])
+        context = {
+            **self.admin_site.each_context(request),
+            'title': 'Udalosti',
+            'opts': self.model._meta,
+            'form': form,
+            'groups': groups,
+        }
+        return TemplateResponse(request, 'admin/kos/game/events.html', context)
+
+
+class EventFilterForm(forms.Form):
+    game = forms.ModelChoiceField(
+        label='Šifrovačka', queryset=models.Game.objects.select_related('year'))
+    team = forms.ModelChoiceField(
+        label='Tím', queryset=models.Team.objects.none(), required=False)
+    puzzle = forms.ModelChoiceField(
+        label='Šifra', queryset=models.Puzzle.objects.none(), required=False)
+    types = forms.MultipleChoiceField(
+        label='Typ udalosti', choices=EVENT_TYPES, required=False,
+        widget=forms.CheckboxSelectMultiple)
+    group_by = forms.ChoiceField(
+        label='Zoskupiť', required=False,
+        choices=(('', 'Nezoskupovať'), ('team', 'Podľa tímu'), ('puzzle', 'Podľa šifry')))
+    order = forms.ChoiceField(
+        label='Poradie', required=False,
+        choices=(('asc', 'Od najstarších'), ('desc', 'Od najnovších')))
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Ponúkni iba tímy a šifry z vybranej šifrovačky
+        game_id = self.data.get('game') if self.is_bound else None
+        if game_id and str(game_id).isdigit():
+            self.fields['team'].queryset = models.Team.objects.filter(
+                game_id=game_id).order_by('name')
+            self.fields['puzzle'].queryset = models.Puzzle.objects.filter(
+                game_id=game_id).order_by('level')
+
+
+class PuzzleGameFilter(admin.SimpleListFilter):
+    """Filter podľa šifrovačky pre modely naviazané na šifru"""
+    title = 'šifrovačka'
+    parameter_name = 'game'
+    game_lookup = 'puzzle__game'
+
+    def lookups(self, request, model_admin):
+        return [(game.pk, str(game)) for game in models.Game.objects.select_related('year')]
+
+    def queryset(self, request, queryset):
+        if self.value():
+            return queryset.filter(**{self.game_lookup: self.value()})
+        return queryset
+
+
+class SubmissionGameFilter(PuzzleGameFilter):
+    game_lookup = 'puzzle_team_state__puzzle__game'
+
+
+class HintTakenGameFilter(PuzzleGameFilter):
+    game_lookup = 'hint__puzzle__game'
+
+
 @admin.register(models.Submission)
 class SubmissionAdmin(admin.ModelAdmin):
-    list_display = ('submitted_at', 'competitor_answer')
+    list_display = ('submitted_at', 'get_team', 'get_puzzle', 'competitor_answer',
+                    'correct', 'is_submitted_as_unlock_code')
+    list_filter = (SubmissionGameFilter, 'correct', 'is_submitted_as_unlock_code',
+                   ('puzzle_team_state__team', admin.RelatedOnlyFieldListFilter),
+                   ('puzzle_team_state__puzzle', admin.RelatedOnlyFieldListFilter))
+    list_select_related = ('puzzle_team_state__team', 'puzzle_team_state__puzzle')
+    readonly_fields = ('submitted_at',)
+
+    @admin.display(ordering='puzzle_team_state__team__name', description='Tím')
+    def get_team(self, obj):
+        return obj.puzzle_team_state.team if obj.puzzle_team_state else None
+
+    @admin.display(ordering='puzzle_team_state__puzzle__level', description='Šifra')
+    def get_puzzle(self, obj):
+        return obj.puzzle_team_state.puzzle if obj.puzzle_team_state else None
 
 
 @admin.register(models.PuzzleTeamState)
 class TeamPuzzleStateAdmin(admin.ModelAdmin):
     list_display = ('puzzle', 'team', 'skipped',
-                    'solved', 'started_at', 'ended_at')
+                    'solved', 'started_at', 'ended_at', 'get_hints_taken')
+    list_filter = (PuzzleGameFilter, 'solved', 'skipped',
+                   ('team', admin.RelatedOnlyFieldListFilter),
+                   ('puzzle', admin.RelatedOnlyFieldListFilter))
+    list_select_related = ('team', 'puzzle')
+    search_fields = ('team__name', 'puzzle__name')
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).prefetch_related(
+            'team__hints_taken_set__hint')
+
+    @admin.display(description='Zobraté hinty')
+    def get_hints_taken(self, obj):
+        """Hinty/deady, ktoré si tím zobral na tejto šifre"""
+        taken = sorted(
+            (t for t in obj.team.hints_taken_set.all() if t.hint.puzzle_id == obj.puzzle_id),
+            key=lambda t: t.hint.show_after)
+        if not taken:
+            return '-'
+        return ', '.join(
+            ('Riešenie' if t.hint.is_dead else 'Nápoveda')
+            + (f' ({localtime(t.taken_at):%H:%M})' if t.taken_at else '')
+            for t in taken)
+
+
+@admin.register(models.HintTaken)
+class HintTakenAdmin(admin.ModelAdmin):
+    list_display = ('taken_at', 'team', 'get_puzzle', 'hint', 'get_is_dead')
+    list_filter = (HintTakenGameFilter, 'hint__is_dead',
+                   ('team', admin.RelatedOnlyFieldListFilter),
+                   ('hint__puzzle', admin.RelatedOnlyFieldListFilter))
+    list_select_related = ('team', 'hint__puzzle')
+    autocomplete_fields = ('team', 'hint')
+
+    @admin.display(ordering='hint__puzzle__level', description='Šifra')
+    def get_puzzle(self, obj):
+        return obj.hint.puzzle
+
+    @admin.display(boolean=True, ordering='hint__is_dead', description='Riešenie')
+    def get_is_dead(self, obj):
+        return obj.hint.is_dead
 
 
 @admin.register(models.Hint)
@@ -227,6 +398,7 @@ class HintAdmin(admin.ModelAdmin):
     list_display = ('puzzle', 'show_after',
                     'hint_penalty', 'count_as_penalty', 'is_dead', 'get_game')
     list_filter = ('count_as_penalty', 'puzzle')
+    search_fields = ('text', 'puzzle__name')
 
     @admin.display(ordering='puzzle__game', description='Šifrovačka')
     def get_game(self, obj):
