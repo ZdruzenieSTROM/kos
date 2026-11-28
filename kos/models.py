@@ -163,13 +163,18 @@ class Puzzle(models.Model):
         return self.game is not None and self.game.year is not None \
             and self.game.year.is_running()
 
+    def is_in_team_game(self, team) -> bool:
+        """Skontroluje, či šifra patrí do hry (kategórie) daného tímu"""
+        return team is not None and self.game_id is not None and self.game_id == team.game_id
+
     def can_team_submit(self, team):
-        return self.is_game_running() and team.current_level >= self.level \
+        return self.is_in_team_game(team) and self.is_game_running() \
+            and team.current_level >= self.level \
             and not self.team_timeout(team) > timedelta(0) \
             and not self.has_team_passed(team)
 
     def can_team_skip(self, team):
-        if not self.is_game_running():
+        if not self.is_in_team_game(team) or not self.is_game_running():
             return False
         started_at = PuzzleTeamState.objects.get(
             team=team, puzzle=self).started_at
@@ -204,6 +209,8 @@ class Puzzle(models.Model):
 
     def can_team_see(self, team):
         """Skontroluje, či tím môže vidieť zadanie šifry"""
+        if not self.is_in_team_game(team):
+            return False
         return team.is_online or self.team_submissions(team).filter(
             is_submitted_as_unlock_code=True,
             correct=True
@@ -278,6 +285,8 @@ class Hint(models.Model):
         return set(team.hints_taken.all()).issuperset(set(self.prerequisites.all()))
 
     def can_team_take(self, team):
+        if not self.puzzle.is_in_team_game(team):
+            return False
         time_to_take = self.get_time_to_take(team)
         return (
             self.puzzle.is_game_running()

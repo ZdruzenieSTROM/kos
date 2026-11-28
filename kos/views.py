@@ -136,10 +136,9 @@ class PuzzleView(UserPassesTestMixin, GetTeamMixin, DetailView):
         puzzle = self.get_object()
         puzzle_year = puzzle.game.year
         team = self.get_team()
-        team_year = team.game.year if team is not None else None
         if self.request.user.is_staff:
             return True
-        if puzzle_year.solutions_public and (puzzle_year.is_public or puzzle_year == team_year):
+        if puzzle_year.solutions_public and (puzzle_year.is_public or puzzle.is_in_team_game(team)):
             return True
         if team is None:
             return False
@@ -158,10 +157,9 @@ class PuzzleSolutionView(UserPassesTestMixin, GetTeamMixin, DetailView):
         puzzle = self.get_object()
         puzzle_year = puzzle.game.year
         team = self.get_team()
-        team_year = team.game.year if team is not None else None
         if self.request.user.is_staff:
             return True
-        return puzzle_year.solutions_public and (puzzle_year.is_public or puzzle_year == team_year)
+        return puzzle_year.solutions_public and (puzzle_year.is_public or puzzle.is_in_team_game(team))
 
     def get(self, request, *args, **kwargs):
         puzzle = self.get_object()
@@ -375,6 +373,20 @@ class PuzzleArchiveView(DetailView):
     queryset = Year.objects.filter(
         is_public=True)
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        year = self.object
+        if year is None:
+            context['games'] = []
+            return context
+        games = year.games.all()
+        if not year.is_public and not self.request.user.is_staff:
+            # Neverejný ročník vidí tím len vo svojej kategórii
+            team = getattr(self.request.user, 'team', None)
+            games = games.filter(
+                pk=team.game_id) if team is not None else games.none()
+        context['games'] = games
+        return context
 
 class PuzzleArchiveLatest(PuzzleArchiveView, GetTeamMixin):
 
