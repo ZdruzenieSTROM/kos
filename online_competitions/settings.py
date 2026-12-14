@@ -13,15 +13,17 @@ https://docs.djangoproject.com/en/3.1/ref/settings/
 import os
 from pathlib import Path
 
+from .extra_settings import load_extra_settings
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/3.1/howto/deployment/checklist/
 
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = '^(txxj1p(@hfc)@u7u#d1h$i##m+g*=m!wzu^%zs3r+lw4mlh_'
+# The deployment workflow supplies the signing key through the environment.
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-strom-local-development-only")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
@@ -45,6 +47,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'dockerflow.django',
     'django.contrib.sites',
     'django.contrib.flatpages',
     'allauth',
@@ -198,3 +201,6 @@ LOGGING = {
         }
     },
 }
+
+
+globals().update(load_extra_settings())
