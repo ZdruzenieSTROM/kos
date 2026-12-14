@@ -14,6 +14,6 @@ COPY . /app/
 
 RUN chmod +x /app/entrypoint.sh
 ENV DJANGO_SETTINGS_MODULE=$SETTINGS_MODULE
+RUN command -v curl
 
 CMD ["/app/entrypoint.sh"]
-

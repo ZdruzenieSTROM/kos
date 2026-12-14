@@ -6,3 +6,5 @@ daphne==4.2.3
 pylint==4.1.4
 pylint-django==2.8.0
 autopep8==2.3.2
+dockerflow[django]==2026.3.4
+PyYAML==6.0.4

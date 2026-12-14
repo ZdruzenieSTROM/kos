@@ -1,0 +1,17 @@
+.git
+.github
+.vscode
+.idea
+.secrets
+.env*
+*.env
+.venv
+venv
+**/__pycache__
+**/*.py[cod]
+*.sqlite3*
+*.db
+*.log
+/static/
+/emails/
+/media/

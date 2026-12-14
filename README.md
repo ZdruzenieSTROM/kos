@@ -18,3 +18,14 @@ python manage.py loaddata base test_game test_team
 ```
 python manage.py runserver
 ```
+
+## Deployment
+
+Run **Deploy via strom-infra** on `master` to publish the Docker image to GHCR,
+commit its source-SHA tag to the infrastructure repository, and dispatch deployment.
+Set the `STROM_INFRA_DEPLOY_APP_CLIENT_ID` Actions variable and the
+`STROM_INFRA_DEPLOY_APP_PRIVATE_KEY` Actions secret in this repository. Server
+configuration, Django secrets, and first-cutover instructions are in
+[strom-infra](https://github.com/ZdruzenieSTROM/strom-infra/blob/master/deploy/README.md).
+
+Run **Deploy KOS test via strom-infra** to promote to the separate test environment.

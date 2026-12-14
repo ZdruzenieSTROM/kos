@@ -3,10 +3,12 @@
 import allauth.account.views as allauth_views
 from django.contrib import admin
 from django.urls import include, path, re_path
+from dockerflow.django.views import heartbeat
 
 from kos.views import LoginFormView, SignUpView
 
 urlpatterns = [
+    path("health/ready", heartbeat, name="health_ready"),
     path('admin/', admin.site.urls),
     # Allauth
     re_path(r'^accounts/confirm-email/(?P<key>[-:\w]+)/$',
