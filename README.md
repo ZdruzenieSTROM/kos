@@ -19,7 +19,7 @@ python manage.py loaddata base test_game test_team
 python manage.py runserver
 ```
 
-## KOS test deployment
+## Deployment
 
 The managed image runs Gunicorn. Local Django runs use file-based email in
 `emails/` and a development signing key. strom-infra supplies
@@ -30,6 +30,9 @@ Run **Deploy KOS test via strom-infra** on the migration branch to publish a
 promote and dispatch from `master` once the source changes have merged. Set
 `STROM_INFRA_DEPLOY_APP_CLIENT_ID` and `STROM_INFRA_DEPLOY_APP_PRIVATE_KEY` in
 this repository for that workflow. See the [KOS test cutover runbook](https://github.com/ZdruzenieSTROM/strom-infra/blob/master/deploy/README.md#kos-test-first-cutover).
+
+Run **Deploy via strom-infra** from KOS `master` to publish and promote a
+production image after verifying the release on KOS test.
 
 ## Runtime and dependency updates
 
