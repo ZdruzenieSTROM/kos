@@ -3,5 +3,7 @@ Unidecode==1.4.0
 django-crispy-forms==2.7
 crispy-bootstrap4==2026.2
 django-allauth==65.23.0
-daphne==4.2.3
+dockerflow[django]==2026.3.4
+gunicorn==27.0.1
+PyYAML==6.0.4
 tzdata==2026.6
