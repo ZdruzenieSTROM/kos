@@ -22,8 +22,8 @@ python manage.py runserver
 ## KOS test deployment
 
 The managed image runs Gunicorn. Local Django runs use file-based email in
-`emails/` and a development signing key. The deployed container requires
-`DJANGO_SECRET_KEY` and loads its settings from strom-infra's mounted YAML.
+`emails/` and a development signing key. strom-infra supplies
+`DJANGO_SECRET_KEY` and mounts the deployment settings as YAML.
 
 Run **Deploy KOS test via strom-infra** on the migration branch to publish a
 `sha-<full-source-commit-sha>` image for the first cutover. The workflow can

@@ -2,7 +2,7 @@
 from pathlib import Path
 from tempfile import gettempdir
 
-from .settings.test_settings import *  # noqa: F403
+from .settings import *  # noqa: F403
 
 DATABASES = {'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}}
 EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'

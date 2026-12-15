@@ -1,6 +1,6 @@
 # pylint: disable=unused-wildcard-import,wildcard-import
 
-from .test_settings import *
+from .settings import *
 
 
 def secret(secret_name: str) -> str:
