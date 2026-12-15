@@ -12,10 +12,14 @@
 
 <a href="{% url 'kos:change-password' %}" class="main-link">Zmeniť heslo</a>
 
-{% if paid %}
-    <div class="answer-alert success">Platba prijatá.</div>
-{% else %}
-    <div class="answer-alert error">Platbu za súťaž zatiaľ neevidujeme.</div>
+{% if payment_required %}
+    {% if paid %}
+        <div class="answer-alert success">Platba prijatá.</div>
+    {% elif amount_paid > 0 %}
+        <div class="answer-alert error">Evidujeme čiastočnú platbu, zostáva doplatiť {{ amount_due }} €.</div>
+    {% else %}
+        <div class="answer-alert error">Platbu za súťaž zatiaľ neevidujeme.</div>
+    {% endif %}
 {% endif %}
 
 {% endblock %}

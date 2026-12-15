@@ -86,9 +86,14 @@
                     <form action="{% url 'kos:skip' pk=puzzle.pk %}" method="post">
                         {% csrf_token %}
                         {% can_team_skip puzzle team as can_skip %}
+                        <div class="answer-alert info">
+                            <b>Pozor:</b> preskočená šifra sa <b>nebude rátať medzi vyriešené</b>
+                            a k šifre sa už nebude dať vrátiť &ndash; nebudete môcť zadať heslo
+                            ani zobrať ďalšie nápovedy či riešenie.
+                        </div>
                         {% if can_skip %}
                             <input type="Submit" value="Preskočiť" class="main-button"
-                                onclick="return confirm('Skutočne chcete šifru preskočiť? Táto šifra sa nebude rátať medzi vyriešené.');" />
+                                onclick="return confirm('Skutočne chcete šifru preskočiť?\n\nPOZOR:\n• Preskočená šifra sa NEBUDE rátať medzi vyriešené šifry.\n• K šifre sa už nebude dať vrátiť – nebudete môcť zadať heslo ani zobrať ďalšie nápovedy či riešenie.\n\nTento krok sa nedá vrátiť späť.');" />
                         {% else %}
                             <input type="Submit" value="Preskočiť" class="main-button main-button__disabled" disabled />
                             {% get_team_skip_time puzzle team as skip_availability_time %}

@@ -13,8 +13,10 @@ from django.urls import reverse
 from django.utils.timezone import now
 
 from kos.emails import html_to_text
+from kos.events import collect_events, group_events
 from kos.forms import RegisterForm
-from kos.models import Game, Team, Year
+from kos.models import (Game, Hint, HintTaken, Puzzle, PuzzleTeamState,
+                        Submission, Team, Year)
 
 User = get_user_model()
 
@@ -327,3 +329,446 @@ class HtmlToTextTests(TestCase):
             html_to_text(html),
             'Info\n\nRiadok jeden\nriadok dva\n\n- prvý\n- druhý\n\n'
             '1. a\n2. b\n\nhttps://x.sk & koniec')
+
+
+class HintsAndEventsTests(TestCase):
+    """Čas zobratia hintov, odovzdania a admin stránka Udalosti"""
+
+    def setUp(self):
+        year = Year.objects.create(
+            name='2026', start=now() - timedelta(hours=3),
+            end=now() + timedelta(hours=3),
+            registration_deadline=now() - timedelta(days=1))
+        self.game = Game.objects.create(name='Hra', year=year)
+        self.puzzle = Puzzle.objects.create(
+            name='Prvá', game=self.game, solution='abc', level=1,
+            skip_allowed_after=timedelta(hours=1))
+        self.puzzle2 = Puzzle.objects.create(
+            name='Druhá', game=self.game, solution='xyz', level=2,
+            skip_allowed_after=timedelta(hours=1))
+        self.hint = Hint.objects.create(
+            puzzle=self.puzzle, text='<b>Nápoveda</b>', show_after=timedelta(0),
+            count_as_penalty=True)
+        self.dead = Hint.objects.create(
+            puzzle=self.puzzle, text='Postup', show_after=timedelta(0),
+            count_as_penalty=False, is_dead=True)
+        self.dead.prerequisites.add(self.hint)
+        self.user = User.objects.create_user('tim', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        self.other_team = Team.objects.create(
+            name='Iný', game=self.game, is_online=True)
+        self.state = PuzzleTeamState.get_or_create(self.team, self.puzzle)
+        PuzzleTeamState.get_or_create(self.other_team, self.puzzle)
+        self.admin = User.objects.create_superuser('admin', password='x')
+
+    def test_hint_view_records_taken_at(self):
+        self.client.force_login(self.user)
+        before = now()
+        self.client.post(reverse('kos:hint', kwargs={'pk': self.hint.pk}))
+        taken = HintTaken.objects.get(team=self.team, hint=self.hint)
+        self.assertGreaterEqual(taken.taken_at, before)
+        self.assertIn(self.hint, self.team.hints_taken.all())
+
+    def test_prerequisites_and_penalties_use_through_model(self):
+        self.assertFalse(self.dead.all_prerequisites_met(self.team))
+        self.team.hints_taken.add(self.hint)
+        self.assertTrue(self.dead.all_prerequisites_met(self.team))
+        self.assertFalse(self.hint.can_team_take(self.team))
+        self.assertEqual(self.team.get_penalties(2), 1)
+
+    def test_submitted_at_not_changed_on_save(self):
+        self.state.submit_solution('zle')
+        submission = Submission.objects.get()
+        original = submission.submitted_at
+        submission.competitor_answer = 'ine'
+        submission.save()
+        submission.refresh_from_db()
+        self.assertEqual(submission.submitted_at, original)
+
+    def test_collect_events_merges_sources(self):
+        self.state.submit_solution('zle')
+        self.team.hints_taken.add(self.hint)
+        self.team.hints_taken.add(self.dead, through_defaults={'taken_at': None})
+        self.state.submit_solution('abc')
+        events = collect_events(self.game, team=self.team)
+        self.assertEqual(
+            [e.type for e in events],
+            ['start', 'submission', 'hint', 'submission', 'solved', 'dead'])
+        self.assertIsNone(events[-1].time)
+        self.assertEqual(
+            [e.type for e in collect_events(self.game, types=['start'])],
+            ['start', 'start'])
+        descending = collect_events(self.game, team=self.team, descending=True)
+        self.assertEqual(descending[0].type, 'solved')
+
+    def test_group_events_by_team(self):
+        groups = group_events(collect_events(self.game), 'team')
+        self.assertEqual([group for group, _ in groups],
+                         [self.other_team, self.team])
+
+    def test_events_admin_view(self):
+        self.state.submit_solution('zle')
+        self.client.force_login(self.admin)
+        url = reverse('admin:kos_gameevent_changelist')
+        response = self.client.get(url, {
+            'game': self.game.pk, 'team': self.team.pk, 'group_by': 'puzzle'})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'zle')
+        self.assertEqual(len(response.context['groups']), 1)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_events_admin_view_requires_permission(self):
+        staff = User.objects.create_user('staff', password='x', is_staff=True)
+        self.client.force_login(staff)
+        response = self.client.get(
+            reverse('admin:kos_gameevent_changelist'), {'game': self.game.pk})
+        self.assertEqual(response.status_code, 403)
+
+    def test_events_in_admin_menu(self):
+        url = reverse('admin:kos_gameevent_changelist')
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse('admin:index'))
+        self.assertContains(response, f'href="{url}"')
+        self.assertNotContains(response, f'href="{url}add/"')
+        # Staff bez oprávnení položku v menu nevidí
+        staff = User.objects.create_user('staff', password='x', is_staff=True)
+        staff.user_permissions.add(
+            Permission.objects.get(codename='view_puzzleteamstate'))
+        self.client.force_login(staff)
+        self.assertNotContains(self.client.get(reverse('admin:index')), f'href="{url}"')
+
+    def test_admin_changelists_render(self):
+        self.team.hints_taken.add(self.hint)
+        self.state.submit_solution('zle')
+        self.client.force_login(self.admin)
+        for name in ('puzzleteamstate', 'submission', 'hinttaken', 'game'):
+            response = self.client.get(reverse(f'admin:kos_{name}_changelist'))
+            self.assertEqual(response.status_code, 200, name)
+        response = self.client.get(
+            reverse('admin:kos_team_change', args=[self.team.pk]))
+        self.assertEqual(response.status_code, 200)
+
+
+class SubmitAfterGameEndTest(TestCase):
+    """Po konci hry sa nesmie dať odovzdať riešenie, ani keď má tím
+    ešte načítanú stránku (regresia pre issue #152)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current - timedelta(hours=5),
+            end=current + timedelta(hours=1),
+            is_public=True,
+            is_active=True,
+            registration_deadline=current - timedelta(days=1),
+        )
+        self.game = Game.objects.create(name='Hlavná', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Šifra', game=self.game, solution='RIESENIE',
+            unlock_code='KOD', file='zadanie.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.user = User.objects.create_user(
+            'team@example.com', 'team@example.com', 'tajneheslo123')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        PuzzleTeamState.get_or_create(team=self.team, puzzle=self.puzzle)
+        self.client.force_login(self.user)
+
+    def end_game(self):
+        self.year.end = now() - timedelta(minutes=1)
+        self.year.save()
+
+    def test_can_submit_during_game(self):
+        self.assertTrue(self.puzzle.can_team_submit(self.team))
+        self.assertTrue(self.puzzle.can_team_skip(self.team))
+
+    def test_cannot_submit_or_skip_after_end(self):
+        self.end_game()
+        self.puzzle.refresh_from_db()
+        self.assertFalse(self.puzzle.can_team_submit(self.team))
+        self.assertFalse(self.puzzle.can_team_skip(self.team))
+
+    def test_post_after_end_is_rejected(self):
+        self.end_game()
+        self.client.post(reverse('kos:game'), {
+            'answer': 'RIESENIE', 'puzzle': self.puzzle.pk})
+        state = PuzzleTeamState.objects.get(
+            team=self.team, puzzle=self.puzzle)
+        self.assertFalse(state.solved)
+        self.assertFalse(state.submissions.exists())
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.current_level, 1)
+
+
+class PuzzleOtherGameAccessTest(TestCase):
+    """Tím nesmie pristupovať k šifrám z inej kategórie (hry) cez URL"""
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='2026', start=now() - timedelta(hours=1),
+            end=now() + timedelta(hours=5),
+            registration_deadline=now() - timedelta(days=1))
+        self.game = Game.objects.create(name='Hra', year=self.year)
+        self.other_game = Game.objects.create(name='Iná hra', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Moja', game=self.game, solution='a', unlock_code='u',
+            file='moja.pdf', level=1, skip_allowed_after=timedelta(0))
+        self.other_puzzle = Puzzle.objects.create(
+            name='Cudzia', game=self.other_game, solution='b', unlock_code='v',
+            file='cudzia.pdf', level=1, skip_allowed_after=timedelta(0))
+        self.other_hint = Hint.objects.create(
+            puzzle=self.other_puzzle, text='hint', show_after=timedelta(0),
+            count_as_penalty=False)
+        self.user = User.objects.create_user(
+            'tim', email='tim@example.com', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game, is_online=True)
+        self.client.force_login(self.user)
+
+    def test_cannot_open_puzzle_from_other_game(self):
+        response = self.client.get(
+            reverse('kos:puzzle', args=[self.other_puzzle.pk]))
+        self.assertEqual(response.status_code, 403)
+
+    def test_cannot_submit_to_puzzle_from_other_game(self):
+        self.client.post(reverse('kos:game'), {
+            'answer': 'b', 'puzzle': self.other_puzzle.pk})
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.current_level, 1)
+        self.assertFalse(PuzzleTeamState.objects.filter(
+            team=self.team, puzzle=self.other_puzzle).exists())
+
+    def test_cannot_skip_or_take_hint_from_other_game(self):
+        self.assertFalse(self.other_puzzle.can_team_skip(self.team))
+        self.assertFalse(self.other_hint.can_team_take(self.team))
+        response = self.client.post(
+            reverse('kos:hint', args=[self.other_hint.pk]))
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(self.team.hints_taken.exists())
+
+    def test_permission_checks_ok_for_own_game(self):
+        self.assertTrue(self.puzzle.is_in_team_game(self.team))
+        self.assertFalse(self.other_puzzle.is_in_team_game(self.team))
+        self.assertFalse(self.puzzle.is_in_team_game(None))
+
+
+class PuzzleOtherGameAfterGameTest(TestCase):
+    """Po zverejnení riešení neverejného ročníka vidí tím len svoju kategóriu"""
+
+    def setUp(self):
+        self.year = Year.objects.create(
+            name='2026', start=now() - timedelta(days=2),
+            end=now() - timedelta(days=1),
+            registration_deadline=now() - timedelta(days=3),
+            is_public=False, solutions_public=True)
+        self.game = Game.objects.create(name='Moja kategória', year=self.year)
+        self.other_game = Game.objects.create(
+            name='Cudzia kategória', year=self.year)
+        self.puzzle = Puzzle.objects.create(
+            name='Moja', game=self.game, solution='a', unlock_code='u',
+            file='moja.pdf', pdf_solution='moja_r.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.other_puzzle = Puzzle.objects.create(
+            name='Cudzia', game=self.other_game, solution='b', unlock_code='v',
+            file='cudzia.pdf', pdf_solution='cudzia_r.pdf', level=1,
+            skip_allowed_after=timedelta(0))
+        self.user = User.objects.create_user(
+            'tim', email='tim@example.com', password='x')
+        self.team = Team.objects.create(
+            name='Tím', user=self.user, game=self.game)
+        self.client.force_login(self.user)
+
+    def test_cannot_open_other_game_puzzle_or_solution(self):
+        for name in ('kos:puzzle', 'kos:puzzle-solution'):
+            response = self.client.get(
+                reverse(name, args=[self.other_puzzle.pk]))
+            self.assertEqual(response.status_code, 403)
+
+    def test_archive_lists_only_own_game(self):
+        response = self.client.get(reverse('kos:puzzle-archive-latest'))
+        self.assertContains(response, 'Moja kategória')
+        self.assertNotContains(response, 'Cudzia kategória')
+
+    def test_public_year_shows_all_games(self):
+        self.year.is_public = True
+        self.year.save()
+        response = self.client.get(reverse('kos:puzzle-archive-latest'))
+        self.assertContains(response, 'Cudzia kategória')
+
+
+class TeamPaymentTest(TestCase):
+    """Platba sa vyžaduje podľa poplatku za aktuálnu verziu tímu a uhradená
+    suma sa pri registrácii nenastavuje automaticky (regresia pre issue #135)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current + timedelta(days=7),
+            end=current + timedelta(days=8),
+            is_public=True,
+            is_active=True,
+            registration_deadline=current + timedelta(days=1),
+        )
+        self.game = Game.objects.create(
+            name='Hlavná', year=self.year, price_online=0, price_offline=10)
+        self.user = User.objects.create_user(
+            'team@example.com', 'team@example.com', 'tajneheslo123')
+
+    def make_team(self, is_online, amount_paid=0, name='Tím', user=None):
+        user = user or self.user
+        return Team.objects.create(
+            name=name, user=user, game=self.game,
+            is_online=is_online, amount_paid=amount_paid, email=user.email)
+
+    def test_online_signup_does_not_set_amount_paid(self):
+        self.client.post(reverse('kos:registration'), {
+            'team_name': 'Nový tím',
+            'email': 'new@example.com',
+            'password': 'tajneheslo123',
+            'password2': 'tajneheslo123',
+            'team_member_1': 'Jano',
+            'game': self.game.pk,
+            'is_online': 'on',
+        })
+        team = Team.objects.get(name='Nový tím')
+        self.assertTrue(team.is_online)
+        self.assertEqual(team.amount_paid, 0)
+        self.assertFalse(team.payment_required)
+
+    def test_switch_to_offline_requires_payment(self):
+        team = self.make_team(is_online=True)
+        self.assertFalse(team.payment_outstanding)
+        self.client.force_login(self.user)
+        self.client.post(reverse('kos:change-profile'), {
+            'team_name': 'Tím', 'team_member_1': 'Jano'})
+        team.refresh_from_db()
+        self.assertFalse(team.is_online)
+        self.assertTrue(team.payment_required)
+        self.assertTrue(team.payment_outstanding)
+
+    def test_switch_to_pricier_version_needs_top_up(self):
+        self.game.price_online = 5
+        self.game.save()
+        team = self.make_team(is_online=True, amount_paid=5)
+        self.assertTrue(team.paid)
+        team.is_online = False
+        self.assertFalse(team.paid)
+        self.assertEqual(team.amount_due, 5)
+
+    def test_profile_hides_payment_for_free_version(self):
+        self.make_team(is_online=True)
+        self.client.force_login(self.user)
+        response = self.client.get(reverse('kos:change-profile'))
+        self.assertNotContains(response, 'Platbu za súťaž zatiaľ neevidujeme')
+        self.assertNotContains(response, 'Platba prijatá')
+
+    def test_profile_shows_payment_status_for_paid_version(self):
+        team = self.make_team(is_online=False)
+        self.client.force_login(self.user)
+        url = reverse('kos:change-profile')
+        self.assertContains(
+            self.client.get(url), 'Platbu za súťaž zatiaľ neevidujeme')
+        team.amount_paid = 4
+        team.save()
+        self.assertContains(self.client.get(url), 'zostáva doplatiť 6.00')
+        team.mark_paid()
+        self.assertContains(self.client.get(url), 'Platba prijatá')
+
+    def test_admin_mark_paid_action_and_filter(self):
+        admin_user = User.objects.create_superuser(
+            'admin@example.com', 'admin@example.com', 'tajneheslo123')
+        self.client.force_login(admin_user)
+        offline = self.make_team(is_online=False, name='Offline')
+        partial = self.make_team(
+            is_online=False, amount_paid=3, name='Čiastočne',
+            user=User.objects.create_user('p@example.com', 'p@example.com', 'x'))
+        free = self.make_team(
+            is_online=True, name='Online',
+            user=User.objects.create_user('o@example.com', 'o@example.com', 'x'))
+        url = reverse('admin:kos_team_changelist')
+
+        def filtered(value):
+            response = self.client.get(url, {'payment': value})
+            return set(response.context['cl'].queryset)
+
+        self.assertEqual(filtered('unpaid'), {offline})
+        self.assertEqual(filtered('partial'), {partial})
+        self.assertEqual(filtered('paid'), set())
+        self.assertEqual(filtered('free'), {free})
+
+        self.client.post(url, {
+            'action': 'mark_paid',
+            helpers.ACTION_CHECKBOX_NAME: [offline.pk, partial.pk],
+        })
+        offline.refresh_from_db()
+        partial.refresh_from_db()
+        self.assertEqual(offline.amount_paid, 10)
+        self.assertEqual(partial.amount_paid, 10)
+        self.assertEqual(filtered('paid'), {offline, partial})
+
+    def test_admin_form_mark_paid_checkbox(self):
+        from kos.admin import TeamAdminForm
+        team = self.make_team(is_online=False)
+        form = TeamAdminForm(instance=team, data={
+            'name': team.name, 'game': self.game.pk, 'current_level': 1,
+            'amount_paid': '0', 'is_public': 'on', 'mark_paid': 'on',
+        })
+        self.assertTrue(form.is_valid(), form.errors)
+        form.save()
+        team.refresh_from_db()
+        self.assertEqual(team.amount_paid, 10)
+        self.assertTrue(team.paid)
+
+
+class ResultsSkippedPuzzlesTest(TestCase):
+    """Výsledková listina zobrazuje počet preskočených šifier (issue #147)."""
+
+    def setUp(self):
+        current = now()
+        self.year = Year.objects.create(
+            name='Kos test',
+            start=current - timedelta(hours=5),
+            end=current + timedelta(hours=1),
+            is_public=True,
+            registration_deadline=current - timedelta(days=1),
+        )
+        self.game = Game.objects.create(name='Hlavná', year=self.year)
+        puzzles = [
+            Puzzle.objects.create(
+                name=f'Šifra {level}', game=self.game, solution='RIESENIE',
+                unlock_code=f'KOD{level}', file='zadanie.pdf', level=level,
+                skip_allowed_after=timedelta(0))
+            for level in (1, 2, 3)
+        ]
+        self.team = Team.objects.create(
+            name='Tím', game=self.game, is_online=True, is_public=True)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[0], solved=True, ended_at=current)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[1], skipped=True, ended_at=current)
+        PuzzleTeamState.objects.create(
+            team=self.team, puzzle=puzzles[2], skipped=True, ended_at=current)
+
+    def test_generate_results_counts_skipped(self):
+        row = self.game.generate_results()['online_teams'][0]
+        self.assertEqual(row['solved_puzzles'], 1)
+        self.assertEqual(row['skipped_puzzles'], 2)
+
+    def test_results_page_shows_skipped_column(self):
+        response = self.client.get(
+            reverse('kos:results', kwargs={'pk': self.year.pk}))
+        self.assertContains(response, 'Počet preskočených šifier')
+        self.assertContains(response, '<td>2</td>', html=True)
+
+    def test_old_frozen_results_without_skipped(self):
+        self.game.frozen_results_json = (
+            '{"name": "x", "offline_teams": [], "online_teams": [{"place": 1, '
+            '"name": "Tím", "members_joined": "", "solved_puzzles": 1, '
+            '"last_correct_submission": null}]}')
+        self.game.save()
+        response = self.client.get(
+            reverse('kos:results', kwargs={'pk': self.year.pk}))
+        self.assertContains(response, '<td>-</td>', html=True)

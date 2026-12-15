@@ -111,11 +111,8 @@ class SignUpView(FormView):
             is_online=form.cleaned_data['is_online'],
             email=email
         )
-        if (team.is_online and team.game.price_online == 0) or (
-            not team.is_online and team.game.price_offline == 0
-        ):
-            team.paid = True
-            team.save()
+        # paid sa nenastavuje automaticky - označujú ho organizátori pri
+        # prijatí platby. Či je platba potrebná, určuje Team.payment_required.
         for i in range(5):
             member_name = form.cleaned_data[f'team_member_{i+1}']
             if member_name is None or member_name == '':
@@ -136,10 +133,9 @@ class PuzzleView(UserPassesTestMixin, GetTeamMixin, DetailView):
         puzzle = self.get_object()
         puzzle_year = puzzle.game.year
         team = self.get_team()
-        team_year = team.game.year if team is not None else None
         if self.request.user.is_staff:
             return True
-        if puzzle_year.solutions_public and (puzzle_year.is_public or puzzle_year == team_year):
+        if puzzle_year.solutions_public and (puzzle_year.is_public or puzzle.is_in_team_game(team)):
             return True
         if team is None:
             return False
@@ -158,10 +154,9 @@ class PuzzleSolutionView(UserPassesTestMixin, GetTeamMixin, DetailView):
         puzzle = self.get_object()
         puzzle_year = puzzle.game.year
         team = self.get_team()
-        team_year = team.game.year if team is not None else None
         if self.request.user.is_staff:
             return True
-        return puzzle_year.solutions_public and (puzzle_year.is_public or puzzle_year == team_year)
+        return puzzle_year.solutions_public and (puzzle_year.is_public or puzzle.is_in_team_game(team))
 
     def get(self, request, *args, **kwargs):
         puzzle = self.get_object()
@@ -375,6 +370,20 @@ class PuzzleArchiveView(DetailView):
     queryset = Year.objects.filter(
         is_public=True)
 
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        year = self.object
+        if year is None:
+            context['games'] = []
+            return context
+        games = year.games.all()
+        if not year.is_public and not self.request.user.is_staff:
+            # Neverejný ročník vidí tím len vo svojej kategórii
+            team = getattr(self.request.user, 'team', None)
+            games = games.filter(
+                pk=team.game_id) if team is not None else games.none()
+        context['games'] = games
+        return context
 
 class PuzzleArchiveLatest(PuzzleArchiveView, GetTeamMixin):
 
@@ -413,9 +422,10 @@ class TeamInfoView(LoginRequiredMixin, GetTeamMixin, FormView):
         team = self.get_team()  # Should never be None
         if team is None:
             return context
-        context['paid'] = (
-            team.paid if hasattr(team, 'paid') else False
-        )
+        context['payment_required'] = team.payment_required
+        context['paid'] = team.paid
+        context['amount_paid'] = team.amount_paid
+        context['amount_due'] = team.amount_due
         context['disabled'] = not team.editable
         return context
 

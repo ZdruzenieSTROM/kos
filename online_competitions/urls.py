@@ -1,6 +1,7 @@
 
 
 import allauth.account.views as allauth_views
+from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path, re_path
 from dockerflow.django.views import heartbeat
@@ -8,7 +9,6 @@ from dockerflow.django.views import heartbeat
 from kos.views import LoginFormView, SignUpView
 
 urlpatterns = [
-    path("health/ready", heartbeat, name="health_ready"),
     path('admin/', admin.site.urls),
     # Allauth
     re_path(r'^accounts/confirm-email/(?P<key>[-:\w]+)/$',
@@ -34,4 +34,8 @@ urlpatterns = [
     path('register', SignUpView.as_view(), name='account_signup'),
     path('', include('kos.urls', namespace='kos'))
 ]
+
+if "dockerflow.django" in settings.INSTALLED_APPS:
+    urlpatterns.insert(0, path("health/ready", heartbeat, name="health_ready"))
+
 handler404 = 'kos.views.view_404'
