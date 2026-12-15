@@ -67,8 +67,8 @@ The unused `nose`/`django-nose` dependencies were removed; tests use Django's
 standard test runner.
 
 Run isolated checks with `DJANGO_SETTINGS_MODULE=online_competitions.settings_ci`
-(and the dummy secret environment variables shown in `.github/workflows/ci.yaml`
-where required). This selects an in-memory SQLite database and in-memory email,
+and the dummy `DJANGO_SECRET_KEY` shown in `.github/workflows/ci.yaml`.
+This selects an in-memory SQLite database and in-memory email,
 and collects static files under the system temporary directory:
 
 ```sh
@@ -87,7 +87,5 @@ Regression tests replay both historical `0029` migration branch orders, verify
 registration email confirmation, and complete a password reset through the
 project's custom forms.
 
-The deployment image uses `python:3.15-trixie`. Daphne is pinned in the runtime
-lock instead of installed separately without a version. Local validation includes
-HTTP startup through Daphne. CI also builds the deployment image on Linux;
-Docker is not installed on the local validation host.
+The deployment image uses `python:3.15-trixie` and starts Gunicorn. CI builds
+the deployment image on Linux.

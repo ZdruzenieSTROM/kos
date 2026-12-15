@@ -8,8 +8,6 @@ jobs:
     env:
       DJANGO_SETTINGS_MODULE: online_competitions.settings_ci
       DJANGO_SECRET_KEY: ci-only-not-for-deployment
-      FAKTURY_API_KEY: ci-only-not-for-deployment
-      EMAIL_PASSWORD: ci-only-not-for-deployment
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
