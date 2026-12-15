@@ -24,4 +24,4 @@ jobs:
       - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py collectstatic --noinput
       - name: Build deployment image
-        run: docker build --target managed --tag strom-compatibility .
+        run: docker build --tag strom-compatibility .

@@ -4,6 +4,7 @@ services:
   website:
     build:
       context: .
+      dockerfile: Dockerfile.legacy
       args:
         SETTINGS_MODULE: online_competitions.settings.prod_settings
     ports:
