@@ -13,13 +13,14 @@ from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.contrib.auth.views import LoginView
 from django.db import IntegrityError
 from django.dispatch import receiver
-from django.http import FileResponse
+from django.http import FileResponse, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse_lazy
 from django.utils.timezone import now
 from django.views.generic import DetailView, FormView, ListView
 
 from .forms import AuthForm, ChangePasswordForm, EditTeamForm, RegisterForm
+from .media import protected_media_response
 from .models import (Game, Hint, Puzzle, PuzzleTeamState, Team, TeamMember,
                      User, Year)
 
@@ -141,9 +142,11 @@ class PuzzleView(UserPassesTestMixin, GetTeamMixin, DetailView):
             return False
         return team.current_level >= puzzle.level and puzzle.can_team_see(team)
 
-    def get(self, request, *args, **kwargs):
+    def get(
+        self, request: HttpRequest, *args: object, **kwargs: object
+    ) -> FileResponse | HttpResponse:
         puzzle = self.get_object()
-        return FileResponse(puzzle.file)
+        return protected_media_response(puzzle.file)
 
 
 class PuzzleSolutionView(UserPassesTestMixin, GetTeamMixin, DetailView):
@@ -158,9 +161,11 @@ class PuzzleSolutionView(UserPassesTestMixin, GetTeamMixin, DetailView):
             return True
         return puzzle_year.solutions_public and (puzzle_year.is_public or puzzle.is_in_team_game(team))
 
-    def get(self, request, *args, **kwargs):
+    def get(
+        self, request: HttpRequest, *args: object, **kwargs: object
+    ) -> FileResponse | HttpResponse:
         puzzle = self.get_object()
-        return FileResponse(puzzle.pdf_solution)
+        return protected_media_response(puzzle.pdf_solution)
 
 
 class BeforeGameView(LoginRequiredMixin, DetailView):

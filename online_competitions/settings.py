@@ -134,6 +134,8 @@ STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'static'
 
 MEDIA_ROOT = BASE_DIR / 'media'
+# Set to the unescaped path of an internal nginx location to offload downloads.
+MEDIA_X_ACCEL_REDIRECT_PREFIX: str | None = None
 
 ####### Allauth #############
 ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
